@@ -53,7 +53,7 @@ final class RatingScale
             return self::configured();
         }
 
-        return self::fromArray($rateable->ratingScale(), sprintf('The ratingScale() of [%s]', get_class($rateable)));
+        return self::fromArray($rateable->ratingScale(), RatingManager::message('scale_sources.model', ['model' => get_class($rateable)]));
     }
 
     /**
@@ -67,7 +67,7 @@ final class RatingScale
             'min' => Config::get('pharaonic.ratings.min', 1),
             'max' => Config::get('pharaonic.ratings.max', 5),
             'step' => Config::get('pharaonic.ratings.step', 1),
-        ], 'The pharaonic.ratings min, max and step settings');
+        ], RatingManager::message('scale_sources.config'));
     }
 
     /**
@@ -80,37 +80,37 @@ final class RatingScale
     public static function fromArray(mixed $scale, string $source): self
     {
         if (! is_array($scale)) {
-            throw new UnexpectedValueException(sprintf(
-                '%s must be an array with min, max and step, not %s.', $source, get_debug_type($scale)
-            ));
+            throw new UnexpectedValueException(RatingManager::message('scale_not_array', [
+                'source' => $source, 'type' => get_debug_type($scale),
+            ]));
         }
 
         $numbers = [];
 
         foreach (['min', 'max', 'step'] as $key) {
             if (! array_key_exists($key, $scale)) {
-                throw new UnexpectedValueException(sprintf('%s must have a [%s] key.', $source, $key));
+                throw new UnexpectedValueException(RatingManager::message('scale_missing_key', ['source' => $source, 'key' => $key]));
             }
 
             try {
                 $numbers[$key] = self::scaled(self::normalize($scale[$key], $key));
             } catch (InvalidArgumentException $exception) {
-                throw new UnexpectedValueException($source.': '.$exception->getMessage(), 0, $exception);
+                throw new UnexpectedValueException(RatingManager::message('scale_invalid_number', [
+                    'source' => $source, 'message' => $exception->getMessage(),
+                ]), 0, $exception);
             }
         }
 
         if ($numbers['step'] <= 0) {
-            throw new UnexpectedValueException(sprintf('%s: the step must be greater than 0.', $source));
+            throw new UnexpectedValueException(RatingManager::message('scale_step', ['source' => $source]));
         }
 
         if ($numbers['max'] <= $numbers['min']) {
-            throw new UnexpectedValueException(sprintf('%s: max must be greater than min.', $source));
+            throw new UnexpectedValueException(RatingManager::message('scale_range', ['source' => $source]));
         }
 
         if (($numbers['max'] - $numbers['min']) % $numbers['step'] !== 0) {
-            throw new UnexpectedValueException(sprintf(
-                '%s: max - min must be a whole number of steps, so that max is a valid rating.', $source
-            ));
+            throw new UnexpectedValueException(RatingManager::message('scale_steps', ['source' => $source]));
         }
 
         return new self($numbers['min'], $numbers['max'], $numbers['step']);
@@ -134,9 +134,9 @@ final class RatingScale
     public function assertAllows(string $value, Model $rateable): void
     {
         if (! $this->allows($value)) {
-            throw new InvalidArgumentException(sprintf(
-                'The rating [%s] is not on the rating scale of [%s]: %s.', $value, get_class($rateable), $this->describe()
-            ));
+            throw new InvalidArgumentException(RatingManager::message('not_on_scale', [
+                'value' => $value, 'model' => get_class($rateable), 'scale' => $this->describe(),
+            ]));
         }
     }
 
@@ -159,9 +159,9 @@ final class RatingScale
      */
     public function describe(): string
     {
-        return sprintf(
-            '%s to %s in steps of %s', self::unscaled($this->min), self::unscaled($this->max), self::unscaled($this->step)
-        );
+        return RatingManager::message('scale_description', [
+            'min' => self::unscaled($this->min), 'max' => self::unscaled($this->max), 'step' => self::unscaled($this->step),
+        ]);
     }
 
     /**
@@ -172,7 +172,7 @@ final class RatingScale
      * are accepted. A float is taken at the decimal it stands for, so
      * 0.1 + 0.2 is 0.3, but a float that needs more decimal places is refused.
      *
-     * @param  string  $what  what the number is, for the error message
+     * @param  string  $what  what the number is, for the error message: a key of ratings::messages.numbers
      *
      * @throws InvalidArgumentException when it is not such a number, has more
      *                                  than DECIMALS decimal places, or more than WHOLE_DIGITS whole digits
@@ -186,30 +186,30 @@ final class RatingScale
         } elseif (is_string($value)) {
             $string = $value;
         } else {
-            throw new InvalidArgumentException(sprintf(
-                'The %s must be an integer, a float, or a decimal string, not %s.', $what, get_debug_type($value)
-            ));
+            throw new InvalidArgumentException(RatingManager::message('number_type', [
+                'what' => self::what($what), 'type' => get_debug_type($value),
+            ]));
         }
 
         if (preg_match('/^([+-]?)([0-9]+)(?:\.([0-9]+))?$/', $string, $matches) !== 1) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s must be a decimal number such as 4 or 4.5, not [%s].', $what, self::excerpt($string)
-            ));
+            throw new InvalidArgumentException(RatingManager::message('number_format', [
+                'what' => self::what($what), 'value' => self::excerpt($string),
+            ]));
         }
 
         $whole = ltrim($matches[2], '0');
         $fraction = rtrim($matches[3] ?? '', '0');
 
         if (strlen($fraction) > self::DECIMALS) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] has more than %d decimal places.', $what, self::excerpt($string), self::DECIMALS
-            ));
+            throw new InvalidArgumentException(RatingManager::message('number_decimals', [
+                'what' => self::what($what), 'value' => self::excerpt($string), 'decimals' => (string) self::DECIMALS,
+            ]));
         }
 
         if (strlen($whole) > self::WHOLE_DIGITS) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] is out of range: it may have up to %d whole digits.', $what, self::excerpt($string), self::WHOLE_DIGITS
-            ));
+            throw new InvalidArgumentException(RatingManager::message('number_range', [
+                'what' => self::what($what), 'value' => self::excerpt($string), 'digits' => (string) self::WHOLE_DIGITS,
+            ]));
         }
 
         $canonical = ($whole === '' ? '0' : $whole).($fraction === '' ? '' : '.'.$fraction);
@@ -239,7 +239,7 @@ final class RatingScale
         }
 
         try {
-            return self::normalize($value, 'stored rating');
+            return self::normalize($value, 'stored_rating');
         } catch (InvalidArgumentException $exception) {
             throw new UnexpectedValueException($exception->getMessage(), 0, $exception);
         }
@@ -290,18 +290,28 @@ final class RatingScale
     private static function fromFloat(float $value, string $what): string
     {
         if (! is_finite($value)) {
-            throw new InvalidArgumentException(sprintf('The %s must be a finite number, not [%s].', $what, var_export($value, true)));
+            throw new InvalidArgumentException(RatingManager::message('number_finite', [
+                'what' => self::what($what), 'value' => var_export($value, true),
+            ]));
         }
 
         $rounded = number_format($value, self::DECIMALS, '.', '');
 
         if (abs((float) $rounded - $value) > max(abs($value), 1.0) * 1e-12) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] has more than %d decimal places.', $what, var_export($value, true), self::DECIMALS
-            ));
+            throw new InvalidArgumentException(RatingManager::message('number_decimals', [
+                'what' => self::what($what), 'value' => var_export($value, true), 'decimals' => (string) self::DECIMALS,
+            ]));
         }
 
         return $rounded;
+    }
+
+    /**
+     * What a number is, in the current locale.
+     */
+    private static function what(string $key): string
+    {
+        return RatingManager::message('numbers.'.$key);
     }
 
     private static function excerpt(string $value): string

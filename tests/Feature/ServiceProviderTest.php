@@ -20,32 +20,59 @@ test('the configuration defaults are merged', function () {
 });
 
 test('the configuration is published to config pharaonic', function () {
-    $source = realpath(__DIR__.'/../../config/ratings.php');
+    $source = ratingsPublishPath(__DIR__.'/../../config/ratings.php');
 
     foreach (['pharaonic', 'laravel-ratings', 'pharaonic-config', 'ratings-config'] as $tag) {
-        $paths = ServiceProvider::pathsToPublish(RatingsServiceProvider::class, $tag);
-        $published = [];
-
-        foreach ($paths as $from => $to) {
-            $published[realpath($from) ?: $from] = $to;
-        }
+        $published = ratingsPublishedPaths($tag);
 
         $this->assertArrayHasKey($source, $published, $tag);
-        $this->assertSame($this->app->configPath('pharaonic/ratings.php'), $published[$source]);
+        $this->assertSame(ratingsPublishPath($this->app->configPath('pharaonic/ratings.php')), $published[$source]);
     }
 });
 
 test('the migrations are published to database migrations', function () {
-    $source = realpath(__DIR__.'/../../database/migrations');
+    $source = ratingsPublishPath(__DIR__.'/../../database/migrations');
 
     foreach (['pharaonic', 'laravel-ratings', 'pharaonic-migrations', 'ratings-migrations'] as $tag) {
-        $published = [];
-
-        foreach (ServiceProvider::pathsToPublish(RatingsServiceProvider::class, $tag) as $from => $to) {
-            $published[realpath($from) ?: $from] = $to;
-        }
+        $published = ratingsPublishedPaths($tag);
 
         $this->assertArrayHasKey($source, $published, $tag);
-        $this->assertSame($this->app->databasePath('migrations'), $published[$source]);
+        $this->assertSame(ratingsPublishPath($this->app->databasePath('migrations')), $published[$source]);
     }
 });
+
+test('the translations are published to the vendor ratings lang folder', function () {
+    $source = ratingsPublishPath(__DIR__.'/../../resources/lang');
+
+    foreach (['pharaonic', 'laravel-ratings', 'pharaonic-translations', 'ratings-translations'] as $tag) {
+        $published = ratingsPublishedPaths($tag);
+
+        $this->assertArrayHasKey($source, $published, $tag);
+        $this->assertSame(ratingsPublishPath(lang_path('vendor/ratings')), $published[$source]);
+    }
+});
+
+/**
+ * The paths the provider publishes under the tag, source => target, compared
+ * with forward slashes so they match on Windows too.
+ *
+ * @return array<string, string>
+ */
+function ratingsPublishedPaths(string $tag): array
+{
+    $published = [];
+
+    foreach (ServiceProvider::pathsToPublish(RatingsServiceProvider::class, $tag) as $from => $to) {
+        $published[ratingsPublishPath($from)] = ratingsPublishPath($to);
+    }
+
+    return $published;
+}
+
+/**
+ * The real path when it exists, with forward slashes.
+ */
+function ratingsPublishPath(string $path): string
+{
+    return str_replace('\\', '/', realpath($path) ?: $path);
+}

@@ -177,7 +177,7 @@ class Rating extends Model
         $value = RatingScale::fromDatabase($this->attributes['value'] ?? null);
 
         if ($value === null) {
-            throw new InvalidArgumentException('A rating needs a value.');
+            throw new InvalidArgumentException(RatingManager::message('missing_value'));
         }
 
         $rateable = RatingManager::rateableOf($this);
