@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented here.
 
+## 9.1.0 - Unreleased
+
+### Added
+
+- The `events` option (default `true`) and `Rating::withoutRatingEvents(callable)`, which silences `RatingCreated`, `RatingUpdated`, and `RatingRemoved` while the callback runs. A change made inside stays silent when its transaction commits later; scopes nest and end even when the callback throws.
+- English and Arabic translations of every package message, in the `ratings` namespace, published with the `pharaonic`, `laravel-ratings`, `pharaonic-translations`, and `ratings-translations` tags.
+- An upgrade guide.
+
+### Changed
+
+- Inside a database transaction, the package events are dispatched when the outermost transaction commits, and dropped when it rolls back. Before, they were dispatched before the caller's transaction committed, even when it then rolled back. Outside a transaction nothing changes.
+- Inside a caller's transaction, a write joins it without a savepoint of its own, so a deadlock or a MariaDB snapshot conflict reaches the caller's transaction handling as the original `QueryException`.
+- Exception messages come from the translations and follow the application's locale. The English text is unchanged.
+- Every PHP file declares strict types; the migration's `up()` and `down()` declare `void`.
+- The package requires `illuminate/events` and `illuminate/translation`, which it uses through the `Event` and `Lang` facades.
+- CI runs in stages behind a final `quality` gate, including MySQL 8.4, MariaDB 10.6 and 11.8, and PostgreSQL 16, with third-party actions pinned to commits.
+
+### Fixed
+
+- On MariaDB 11.6 and later (`innodb_snapshot_isolation` on), concurrent `rate()` calls on one pair failed with error 1020 ("Record has changed since last read"). The write now locks an existing rating as its transaction's first read, and retries a snapshot conflict outside a caller's transaction like a deadlock.
+- Database errors are told apart from the SQLSTATE, the driver's error code, and the driver's own text, never from Laravel's exception message, which quotes the statement's bindings. Before, a stored morph type, key, or comment containing `UNIQUE constraint failed`, the pair index's name, or MariaDB's conflict text could make another error look like a lost insert or a conflict to retry. Index names are matched only where each database places them.
+
+### Compatibility
+
+- Behavior changes from 9.0.x: the event timing inside a caller's transaction, and the write joining that transaction without a savepoint, as described under Changed. No public method, config key, or migration changed.
+
 ## 9.0.0 - 2026-11-13
 
 First release of the Laravel 9 line, built from 8.0.0.
