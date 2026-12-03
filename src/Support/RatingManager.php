@@ -124,9 +124,9 @@ final class RatingManager
         [$status, $rating, $previousValue, $previousComment] = $result;
 
         if ($status === 'created') {
-            Event::dispatch(new RatingCreated($rating, $rater, $rateable));
+            self::dispatch($rating, new RatingCreated($rating, $rater, $rateable));
         } elseif ($status === 'updated' && $previousValue !== null) {
-            Event::dispatch(new RatingUpdated($rating, $rater, $rateable, $previousValue, $previousComment));
+            self::dispatch($rating, new RatingUpdated($rating, $rater, $rateable, $previousValue, $previousComment));
         }
 
         return new RatingResult($status, $rating, $previousValue, RatingScale::toNumber($value));
@@ -150,7 +150,7 @@ final class RatingManager
         }, self::ATTEMPTS);
 
         if ($deleted) {
-            Event::dispatch(new RatingRemoved($rating, $rater, $rateable));
+            self::dispatch($rating, new RatingRemoved($rating, $rater, $rateable));
         }
 
         return $deleted;
@@ -565,6 +565,22 @@ final class RatingManager
         }
 
         throw self::vanished();
+    }
+
+    /**
+     * Dispatch the event after the outermost transaction on the rating's
+     * connection commits, or now when none is open. A rollback drops it.
+     * Whether it is dispatched at all is decided now, when the change is made.
+     */
+    private static function dispatch(Rating $rating, object $event): void
+    {
+        if (! EventSwitch::enabled()) {
+            return;
+        }
+
+        Container::getInstance()->make(Transactions::class)->afterCommit($rating->getConnection(), static function () use ($event): void {
+            Event::dispatch($event);
+        });
     }
 
     private static function vanished(): RuntimeException
