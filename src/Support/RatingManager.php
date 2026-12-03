@@ -420,17 +420,21 @@ final class RatingManager
     }
 
     /**
-     * Whether the database refused a row because of a unique index.
+     * Whether the database refused a row because of a unique index, read from
+     * the SQLSTATE and the driver's own error, never from the message Laravel
+     * builds, which quotes the statement's bindings.
      */
     public static function isUniqueViolation(QueryException $exception): bool
     {
-        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
-        $sqlState = isset($errorInfo[0]) && is_string($errorInfo[0]) ? $errorInfo[0] : (string) $exception->getCode();
-        $driverCode = $errorInfo[1] ?? null;
+        [$sqlState, $driverCode, $driverMessage] = self::driverError($exception);
 
         // PostgreSQL: unique_violation.
         if ($sqlState === '23505') {
             return true;
+        }
+
+        if ($sqlState !== '23000') {
+            return false;
         }
 
         // MySQL and MariaDB: ER_DUP_ENTRY, ER_DUP_ENTRY_WITH_KEY_NAME.
@@ -439,16 +443,21 @@ final class RatingManager
             return true;
         }
 
-        // SQLite reports every constraint failure as code 19.
-        return str_contains($exception->getMessage(), 'UNIQUE constraint failed');
+        // SQLite: SQLITE_CONSTRAINT (19, or SQLITE_CONSTRAINT_UNIQUE 2067 with
+        // extended codes) covers every constraint, so its own text decides.
+        return in_array($driverCode, [19, 2067], true) && str_starts_with($driverMessage, 'UNIQUE constraint failed: ');
     }
 
     /**
      * Whether the database refused a row because of the pair's own unique
-     * index, {table}_unique_pair, rather than any other index on the table.
+     * index, {table}_unique_pair, rather than any other index on the table,
+     * read from the driver's error text where the database names the index,
+     * never from the values it quotes.
      *
-     * MySQL, MariaDB, PostgreSQL and SQL Server name the index in the message;
-     * SQLite lists its columns instead.
+     * MySQL and MariaDB end the text with the key name; PostgreSQL names the
+     * constraint on its first line, before the DETAIL line that quotes the
+     * values; SQL Server names it before the duplicate value; SQLite lists the
+     * index's columns as the whole text.
      */
     public static function isPairViolation(QueryException $exception, Rating $rating): bool
     {
@@ -456,17 +465,28 @@ final class RatingManager
             return false;
         }
 
-        $message = $exception->getMessage();
+        [$sqlState, $driverCode, $driverMessage] = self::driverError($exception);
         $table = $rating->getTable();
+        $index = preg_quote($table.'_unique_pair', '/');
 
-        if (str_contains($message, $table.'_unique_pair')) {
-            return true;
+        if (in_array($driverCode, [1062, 1586], true)) {
+            return preg_match("/ for key '(?:[^'.]+\\.)?".$index."'\\z/", $driverMessage) === 1;
+        }
+
+        if ($sqlState === '23505') {
+            return preg_match('/\\A(?:ERROR:\\s+)?duplicate key value violates unique constraint "'.$index.'"(?:\\R|\\z)/', $driverMessage) === 1;
+        }
+
+        if (in_array($driverCode, [2601, 2627], true)) {
+            return preg_match("/\\A(?:\\[[^\\]]*\\])*(?:Violation of UNIQUE KEY constraint '".$index."'\\.|Cannot insert duplicate key row in object '[^']*' with unique index '".$index."'\\.)/", $driverMessage) === 1;
         }
 
         $qualified = $rating->getConnection()->getTablePrefix().$table.'.';
+        $columns = implode(', ', array_map(static fn (string $column): string => $qualified.$column, [
+            'rateable_type', 'rateable_id', 'rater_type', 'rater_id',
+        ]));
 
-        return str_contains($message, 'UNIQUE constraint failed: '.$qualified.'rateable_type, '.$qualified.'rateable_id, '
-            .$qualified.'rater_type, '.$qualified.'rater_id');
+        return $driverMessage === 'UNIQUE constraint failed: '.$columns;
     }
 
     /**
