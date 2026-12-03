@@ -14,6 +14,7 @@ use Pharaonic\Laravel\Ratings\Models\Rating;
 use Pharaonic\Laravel\Ratings\Support\RatingManager;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Product;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\User;
+use PHPUnit\Framework\Assert;
 
 test('a rating another connection wrote is updated with its previous value', function () {
     $this->useSharedDatabase();
@@ -97,6 +98,18 @@ test('a rating committed during the callers transaction is found not thrown', fu
 
     $user = User::create();
     $product = Product::create();
+
+    if (ratingsSnapshotIsolation()) {
+        // MariaDB 11.6+ refuses to lock a row committed after the caller's
+        // snapshot and rolls the caller's transaction back: the caller retries it.
+        assertRatingSnapshotConflictReachesTheCaller(function () use ($user, $product) {
+            $this->assertFalse($user->hasRated($product));
+            insertRatingFromAnotherConnection($user, $product, '2', 'Other');
+            $user->rate($product, 4);
+        });
+
+        return;
+    }
 
     DB::transaction(function () use ($user, $product) {
         // MySQL (REPEATABLE READ) takes the transaction's snapshot at its first read.
@@ -231,6 +244,15 @@ test('a real duplicate key inside the callers transaction keeps it usable', func
         }
     });
 
+    if (ratingsSnapshotIsolation()) {
+        assertRatingSnapshotConflictReachesTheCaller(function () use ($user, $product) {
+            $user->rate($product, 5);
+        });
+        $this->assertTrue($inserted);
+
+        return;
+    }
+
     DB::transaction(function () use ($user, $product) {
         $result = $user->rate($product, 5);
 
@@ -310,6 +332,67 @@ test('a deadlock inside a transaction is left to the caller', function () {
     }
 
     $this->assertSame(1, $attempts->count);
+});
+
+test('a snapshot conflict outside a transaction is retried with one event', function () {
+    $attempts = snapshotConflictRatingInserts(1);
+    Event::fake([RatingCreated::class]);
+
+    $result = User::create()->rate(Product::create(), 4);
+
+    $this->assertTrue($result->created());
+    $this->assertSame(2, $attempts->count);
+    $this->assertSame(1, Rating::query()->count());
+    $this->assertSame(0, DB::transactionLevel());
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
+});
+
+test('a snapshot conflict that keeps happening is thrown', function () {
+    $attempts = snapshotConflictRatingInserts(PHP_INT_MAX);
+    Event::fake([RatingCreated::class]);
+
+    try {
+        User::create()->rate(Product::create(), 4);
+        $this->fail('The snapshot conflict was swallowed.');
+    } catch (PDOException $exception) {
+        $this->assertTrue(RatingManager::isSnapshotConflict(ratingsQueryExceptionOf($exception)));
+    }
+
+    $this->assertSame(3, $attempts->count);
+    $this->assertSame(0, Rating::query()->count());
+    $this->assertSame(0, DB::transactionLevel());
+    Event::assertNotDispatched(RatingCreated::class);
+});
+
+test('a snapshot conflict inside a transaction is left to the caller', function () {
+    $attempts = snapshotConflictRatingInserts(1);
+    Event::fake([RatingCreated::class]);
+    $user = User::create();
+    $product = Product::create();
+
+    DB::beginTransaction();
+
+    try {
+        $user->rate($product, 4);
+        $this->fail('The snapshot conflict was retried inside the caller\'s transaction.');
+    } catch (PDOException $exception) {
+        $this->assertTrue(RatingManager::isSnapshotConflict(ratingsQueryExceptionOf($exception)));
+    } finally {
+        DB::rollBack();
+    }
+
+    $this->assertSame(1, $attempts->count);
+    Event::assertNotDispatched(RatingCreated::class);
+});
+
+test('only error 1020 is a snapshot conflict', function () {
+    $conflict = new PDOException('SQLSTATE[HY000]: General error: 1020 Record has changed since last read in table \'ratings\'; try restarting transaction');
+    $conflict->errorInfo = ['HY000', 1020, "Record has changed since last read in table 'ratings'; try restarting transaction"];
+    $deadlock = new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock');
+    $deadlock->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+
+    $this->assertTrue(RatingManager::isSnapshotConflict(new QueryException('testing', 'select 1', [], $conflict)));
+    $this->assertFalse(RatingManager::isSnapshotConflict(new QueryException('testing', 'select 1', [], $deadlock)));
 });
 
 test('a pair that keeps vanishing after a unique violation is thrown not looped', function () {
@@ -416,4 +499,75 @@ function deadlockRatingInserts(int $times): stdClass
     });
 
     return $attempts;
+}
+
+/**
+ * Make the first $times inserts of a rating fail as MariaDB's snapshot conflict (error 1020).
+ */
+function snapshotConflictRatingInserts(int $times): stdClass
+{
+    $attempts = new stdClass;
+    $attempts->count = 0;
+
+    Rating::creating(function () use ($attempts, $times) {
+        if (++$attempts->count > $times) {
+            return;
+        }
+
+        $message = "Record has changed since last read in table 'ratings'; try restarting transaction";
+        $pdo = new PDOException('SQLSTATE[HY000]: General error: 1020 '.$message);
+        $pdo->errorInfo = ['HY000', 1020, $message];
+
+        throw new QueryException('testing', 'insert into `ratings` ...', [], $pdo);
+    });
+
+    return $attempts;
+}
+
+/**
+ * Whether the database refuses to lock a row changed since the
+ * transaction's snapshot: innodb_snapshot_isolation, on by default from MariaDB 11.6.
+ */
+function ratingsSnapshotIsolation(): bool
+{
+    if (DB::connection()->getDriverName() !== 'mysql') {
+        return false;
+    }
+
+    try {
+        $row = DB::selectOne('select @@innodb_snapshot_isolation as isolation');
+    } catch (QueryException $exception) {
+        return false; // MySQL and older MariaDB releases have no such variable.
+    }
+
+    return (int) data_get($row, 'isolation') === 1;
+}
+
+/**
+ * Run the callback in the caller's transaction and check that a snapshot
+ * conflict reaches the caller as error 1020, with the transaction rolled back.
+ */
+function assertRatingSnapshotConflictReachesTheCaller(callable $callback): void
+{
+    try {
+        DB::transaction($callback);
+        Assert::fail('The snapshot conflict was swallowed.');
+    } catch (PDOException $exception) {
+        Assert::assertTrue(RatingManager::isSnapshotConflict(ratingsQueryExceptionOf($exception)), $exception->getMessage());
+    }
+
+    Assert::assertSame(0, DB::transactionLevel());
+}
+
+/**
+ * The QueryException behind a database error. From Laravel 12.29, Laravel
+ * itself treats error 1020 like a deadlock: inside a transaction it throws a
+ * DeadlockException that wraps the QueryException.
+ */
+function ratingsQueryExceptionOf(PDOException $exception): QueryException
+{
+    $query = $exception instanceof QueryException ? $exception : $exception->getPrevious();
+    Assert::assertInstanceOf(QueryException::class, $query, $exception->getMessage());
+
+    return $query;
 }
