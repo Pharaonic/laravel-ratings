@@ -22,15 +22,21 @@ When another request deletes the rating while `rate()` is writing it, `rate()` c
 
 ### Transactions and retries
 
-Each write runs in a transaction on the rating model's connection:
+Each write runs on the rating model's connection:
 
-- outside a transaction of yours, a deadlock or a locked SQLite database is retried up to 3 times;
-- inside one, the error goes to you, because the database already rolled your transaction back: retry the whole transaction yourself;
+- outside a transaction of yours, in a transaction of its own. A deadlock, a locked SQLite database, or a MariaDB snapshot conflict (below) is retried up to 3 times;
+- inside one, as part of your transaction. Those errors go to you, because the database already rolled your whole transaction back: retry the whole transaction yourself;
 - the insert runs in a savepoint, so a refused duplicate leaves your PostgreSQL transaction usable;
 - any other database error, including a violation of another unique index of yours, is thrown at once, never retried or hidden.
 
 Every read inside a write uses the write connection, so a lagging read replica cannot hide a rating that was just written.
 
+### MariaDB 11.6 and later
+
+From MariaDB 11.6, `innodb_snapshot_isolation` is on by default. A transaction then cannot lock or change a row that another request changed after the transaction's first read: MariaDB refuses with error 1020 ("Record has changed since last read") and rolls the whole transaction back.
+
+Outside a transaction of yours, the package looks the rating up before its own transaction begins and locks it as the transaction's first read, so this rarely happens, and when it does the write is retried like a deadlock. Inside your transaction, a rating that another request wrote after your transaction's first read cannot be updated: the `QueryException` reaches you with your transaction rolled back, and retrying the whole transaction succeeds.
+
 ### What is tested
 
-The tests run separate PHP processes that write to one pair at the same moment, against SQLite, MySQL 5.7 and 8.4, MariaDB 10.6, and PostgreSQL 16: simultaneous first ratings, updates, value-only updates, removals, and ratings mixed with removals.
+The tests run separate PHP processes that write to one pair at the same moment, against SQLite, MySQL 5.7 and 8.4, MariaDB 10.6 and 11.8, and PostgreSQL 16: simultaneous first ratings, updates, value-only updates, removals, and ratings mixed with removals.
