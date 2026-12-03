@@ -17,6 +17,7 @@ test('the configuration defaults are merged', function () {
     $this->assertSame(5, $this->app['config']->get('pharaonic.ratings.max'));
     $this->assertSame(1, $this->app['config']->get('pharaonic.ratings.step'));
     $this->assertTrue($this->app['config']->get('pharaonic.ratings.cleanup_on_delete'));
+    $this->assertTrue($this->app['config']->get('pharaonic.ratings.events'));
 });
 
 test('the configuration is published to config pharaonic', function () {
