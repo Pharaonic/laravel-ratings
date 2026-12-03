@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace Pharaonic\Laravel\Ratings\Support;
 
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Expression;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Lang;
 use InvalidArgumentException;
 use Pharaonic\Laravel\Ratings\Events\RatingCreated;
 use Pharaonic\Laravel\Ratings\Events\RatingRemoved;
@@ -80,10 +83,9 @@ final class RatingManager
         }
 
         if (! is_string($class) || ! is_a($class, Rating::class, true)) {
-            throw new UnexpectedValueException(sprintf(
-                'The pharaonic.ratings.model setting must name %s or a subclass of it, not [%s].',
-                Rating::class, is_string($class) ? $class : get_debug_type($class)
-            ));
+            throw new UnexpectedValueException(self::message('invalid_model_setting', [
+                'class' => Rating::class, 'given' => is_string($class) ? $class : get_debug_type($class),
+            ]));
         }
 
         return $class;
@@ -276,7 +278,7 @@ final class RatingManager
      */
     public static function whereAverageAtLeast(Builder $query, Model $rateable, mixed $minimum): void
     {
-        $minimum = RatingScale::normalize($minimum, 'minimum average');
+        $minimum = RatingScale::normalize($minimum, 'minimum_average');
         $relation = self::relation($rateable, 'rateable');
         $ratings = $relation->getRelated()->newQueryWithoutRelationships();
         // A wrapped identifier; Laravel 13 types raw SQL as a literal string.
@@ -330,9 +332,7 @@ final class RatingManager
         }
 
         if (! is_string($comment)) {
-            throw new InvalidArgumentException(sprintf(
-                'The comment must be a string or null, not %s.', get_debug_type($comment)
-            ));
+            throw new InvalidArgumentException(self::message('comment_type', ['type' => get_debug_type($comment)]));
         }
 
         if (trim($comment) === '') {
@@ -340,13 +340,13 @@ final class RatingManager
         }
 
         if (preg_match('//u', $comment) !== 1) {
-            throw new InvalidArgumentException('The comment must be valid UTF-8.');
+            throw new InvalidArgumentException(self::message('comment_utf8'));
         }
 
         if (strlen($comment) > self::COMMENT_BYTES) {
-            throw new InvalidArgumentException(sprintf(
-                'The comment is %d bytes long; a comment may have up to %d bytes.', strlen($comment), self::COMMENT_BYTES
-            ));
+            throw new InvalidArgumentException(self::message('comment_too_long', [
+                'length' => (string) strlen($comment), 'max' => (string) self::COMMENT_BYTES,
+            ]));
         }
 
         return $comment;
@@ -370,7 +370,7 @@ final class RatingManager
         $key = self::keyToString($rating->getAttribute('rateable_id'));
 
         if (! is_string($type) || $type === '' || $key === null) {
-            throw new UnexpectedValueException('The rating has no rateable_type and rateable_id, so its rating scale is unknown.');
+            throw new UnexpectedValueException(self::message('no_rateable'));
         }
 
         if ($rating->relationLoaded('rateable')) {
@@ -392,11 +392,7 @@ final class RatingManager
             }
         }
 
-        throw new UnexpectedValueException(sprintf(
-            'The rateable [%s] [%s] of the rating does not exist, so its rating scale is unknown. '
-            .'Delete the orphaned rating, or point it at an existing model.',
-            $type, $key
-        ));
+        throw new UnexpectedValueException(self::message('orphaned_rateable', ['type' => $type, 'key' => $key]));
     }
 
     /**
@@ -559,9 +555,7 @@ final class RatingManager
 
     private static function vanished(): RuntimeException
     {
-        return new RuntimeException(sprintf(
-            'The rating was deleted while it was being written, %d times in a row. Try again.', self::ATTEMPTS
-        ));
+        return new RuntimeException(self::message('vanished', ['attempts' => (string) self::ATTEMPTS]));
     }
 
     /**
@@ -699,9 +693,7 @@ final class RatingManager
 
     private static function cancelled(string $action): RuntimeException
     {
-        return new RuntimeException(sprintf(
-            'A model event cancelled saving the rating, so it was not %s.', $action
-        ));
+        return new RuntimeException(self::message('cancelled_'.$action));
     }
 
     /**
@@ -732,34 +724,33 @@ final class RatingManager
     private static function endpoint(Model $model, string $side): array
     {
         if (! $model->exists) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] is not saved: save it before it rates or is rated.', $side, get_class($model)
-            ));
+            throw new InvalidArgumentException(self::message('unsaved', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+            ]));
         }
 
         $key = self::key($model);
 
         if ($key === null) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] has no usable primary key.', $side, get_class($model)
-            ));
+            throw new InvalidArgumentException(self::message('no_key', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+            ]));
         }
 
         if (mb_strlen($key) > self::KEY_LENGTH) {
-            throw new InvalidArgumentException(sprintf(
-                'The key of the %s [%s] is %d characters long; the ratings table stores keys of up to %d characters.',
-                $side, get_class($model), mb_strlen($key), self::KEY_LENGTH
-            ));
+            throw new InvalidArgumentException(self::message('key_too_long', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+                'length' => (string) mb_strlen($key), 'max' => (string) self::KEY_LENGTH,
+            ]));
         }
 
         $type = $model->getMorphClass();
 
         if (mb_strlen($type) > self::TYPE_LENGTH) {
-            throw new InvalidArgumentException(sprintf(
-                'The morph type of the %s [%s] is %d characters long; the ratings table stores types of up to %d characters. '
-                .'Register a shorter alias with Relation::morphMap().',
-                $side, get_class($model), mb_strlen($type), self::TYPE_LENGTH
-            ));
+            throw new InvalidArgumentException(self::message('type_too_long', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+                'length' => (string) mb_strlen($type), 'max' => (string) self::TYPE_LENGTH,
+            ]));
         }
 
         return [$type, $key];
@@ -793,5 +784,36 @@ final class RatingManager
         $key = (string) $key;
 
         return $key === '' ? null : $key;
+    }
+
+    /**
+     * A package message in the application's current locale, from the
+     * ratings::messages translations. Without a translator (the classes used
+     * outside a Laravel application), the English message.
+     *
+     * @param  array<string, string>  $replace
+     */
+    public static function message(string $key, array $replace = []): string
+    {
+        if (Container::getInstance()->bound('translator')) {
+            $message = Lang::get('ratings::messages.'.$key, $replace);
+
+            return is_string($message) ? $message : $key;
+        }
+
+        $messages = require __DIR__.'/../../resources/lang/en/messages.php';
+        $message = is_array($messages) ? Arr::get($messages, $key) : null;
+
+        if (! is_string($message)) {
+            return $key;
+        }
+
+        uksort($replace, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach ($replace as $name => $value) {
+            $message = str_replace(':'.$name, $value, $message);
+        }
+
+        return $message;
     }
 }
