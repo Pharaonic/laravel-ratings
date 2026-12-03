@@ -34,9 +34,31 @@ protected $listen = [
 
 ### When listeners run
 
-Each write runs in a short transaction of its own, and the event is dispatched right after it commits. When the database reports a deadlock, the write is retried before any event, so a retried write dispatches once.
+An event is dispatched once the change is committed:
 
-When you rate inside your own database transaction, the package's transaction is a savepoint in yours, so listeners run before your transaction commits, and a rollback afterwards does not take the event back. Make a listener that must only see committed ratings a queued listener dispatched after your transaction, or call the package outside it.
+- outside a transaction of yours, right after the write's own transaction commits. When the database reports a deadlock or a conflict, the write is retried before any event, so a retried write dispatches once;
+- inside one, when your outermost transaction on the rating model's connection commits. An inner transaction's commit is not enough;
+- when your transaction rolls back, or a nested transaction of yours that the call ran in rolls back, the event is dropped and never dispatched.
+
+So a listener always sees a rating that is stored.
+
+### Turning events off
+
+Set `events` to `false` in `config/pharaonic/ratings.php` to stop dispatching the three events everywhere. To skip them for one piece of code, such as an import, wrap it in `Rating::withoutRatingEvents()`:
+
+```php
+use Pharaonic\Laravel\Ratings\Models\Rating;
+
+$imported = Rating::withoutRatingEvents(function () use ($user, $products) {
+    foreach ($products as $product) {
+        $user->rate($product, 5);
+    }
+
+    return count($products);
+});
+```
+
+It returns the callback's result. Scopes nest, events come back when the callback ends, even when it throws, and a rating written inside the scope stays silent when your transaction commits after the scope ended. It only affects these three events: Laravel's own events, other packages' events, and the `Rating` model's Eloquent events still fire.
 
 ### Model events
 
