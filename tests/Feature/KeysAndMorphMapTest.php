@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Tests\Feature;
 
 use Illuminate\Database\Eloquent\Relations\Relation;
