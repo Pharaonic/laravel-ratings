@@ -30,11 +30,7 @@ class CreatePharaonicRatingsTable extends Migration
         $schema = Schema::connection($model->getConnectionName());
 
         if ($schema->hasTable($name)) {
-            throw new RuntimeException(sprintf(
-                'The [%s] table already exists, so pharaonic/laravel-ratings cannot create it. '
-                .'Set pharaonic.ratings.table to another name, or move the existing table out of the way.',
-                $name
-            ));
+            throw new RuntimeException(RatingManager::message('table_exists', ['table' => $name]));
         }
 
         $schema->create($name, function (Blueprint $table) use ($name): void {
