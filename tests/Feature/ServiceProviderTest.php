@@ -58,4 +58,20 @@ class ServiceProviderTest extends TestCase
             $this->assertSame($this->app->databasePath('migrations'), $published[$source]);
         }
     }
+
+    public function test_the_translations_are_published_to_lang_vendor_ratings(): void
+    {
+        $source = realpath(__DIR__.'/../../resources/lang');
+
+        foreach (['pharaonic', 'laravel-ratings', 'pharaonic-translations', 'ratings-translations'] as $tag) {
+            $published = [];
+
+            foreach (ServiceProvider::pathsToPublish(RatingsServiceProvider::class, $tag) as $from => $to) {
+                $published[realpath($from) ?: $from] = $to;
+            }
+
+            $this->assertArrayHasKey($source, $published, $tag);
+            $this->assertSame($this->app->resourcePath('lang/vendor/ratings'), $published[$source]);
+        }
+    }
 }

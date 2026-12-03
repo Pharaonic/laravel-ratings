@@ -16,6 +16,7 @@ final class RatingsServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadTranslationsFrom(__DIR__.'/../resources/lang', 'ratings');
 
         if ($this->app->runningInConsole()) {
             $this->publishes([
@@ -25,6 +26,10 @@ final class RatingsServiceProvider extends ServiceProvider
             $this->publishes([
                 __DIR__.'/../database/migrations' => $this->app->databasePath('migrations'),
             ], ['pharaonic', 'laravel-ratings', 'pharaonic-migrations', 'ratings-migrations']);
+
+            $this->publishes([
+                __DIR__.'/../resources/lang' => $this->app->resourcePath('lang/vendor/ratings'),
+            ], ['pharaonic', 'laravel-ratings', 'pharaonic-translations', 'ratings-translations']);
         }
     }
 }
