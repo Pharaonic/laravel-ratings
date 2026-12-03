@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Concerns;
 
 use Illuminate\Database\Eloquent\Builder;
@@ -20,7 +22,7 @@ trait HasRatings
      */
     public static function bootHasRatings(): void
     {
-        static::deleted(function (Model $model) {
+        static::deleted(function (Model $model): void {
             RatingManager::cleanUp($model, 'rateable');
         });
     }
@@ -141,7 +143,7 @@ trait HasRatings
      */
     public function scopeWhereRatedBy(Builder $query, Model $rater): void
     {
-        $query->whereHas('ratings', function (Builder $ratings) use ($rater) {
+        $query->whereHas('ratings', function (Builder $ratings) use ($rater): void {
             RatingManager::constrain($ratings, 'rater', $rater);
         });
     }
