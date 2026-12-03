@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Support\ServiceProvider;
 use Pharaonic\Laravel\Ratings\Models\Rating;
 use Pharaonic\Laravel\Ratings\RatingsServiceProvider;
