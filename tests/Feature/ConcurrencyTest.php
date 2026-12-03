@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Tests\Feature;
 
 use Pharaonic\Laravel\Ratings\Models\Rating;

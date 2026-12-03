@@ -1,7 +1,10 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Tests\Feature;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
@@ -107,6 +110,18 @@ class IntegrityTest extends TestCase
 
         $user = User::create();
         $product = Product::create();
+
+        if ($this->snapshotIsolation()) {
+            // MariaDB 11.6+ refuses to lock a row committed after the caller's
+            // snapshot and rolls the caller's transaction back: the caller retries it.
+            $this->assertSnapshotConflictReachesTheCaller(function () use ($user, $product) {
+                $this->assertFalse($user->hasRated($product));
+                $this->insertFromAnotherConnection($user, $product, '2', 'Other');
+                $user->rate($product, 4);
+            });
+
+            return;
+        }
 
         DB::transaction(function () use ($user, $product) {
             // MySQL (REPEATABLE READ) takes the transaction's snapshot at its first read.
@@ -246,6 +261,15 @@ class IntegrityTest extends TestCase
             }
         });
 
+        if ($this->snapshotIsolation()) {
+            $this->assertSnapshotConflictReachesTheCaller(function () use ($user, $product) {
+                $user->rate($product, 5);
+            });
+            $this->assertTrue($inserted);
+
+            return;
+        }
+
         DB::transaction(function () use ($user, $product) {
             $result = $user->rate($product, 5);
 
@@ -331,6 +355,71 @@ class IntegrityTest extends TestCase
         $this->assertSame(1, $attempts->count);
     }
 
+    public function test_a_snapshot_conflict_outside_a_transaction_is_retried_with_one_event(): void
+    {
+        $attempts = $this->snapshotConflictOnCreating(1);
+        Event::fake([RatingCreated::class]);
+
+        $result = User::create()->rate(Product::create(), 4);
+
+        $this->assertTrue($result->created());
+        $this->assertSame(2, $attempts->count);
+        $this->assertSame(1, Rating::query()->count());
+        $this->assertSame(0, DB::transactionLevel());
+        Event::assertDispatchedTimes(RatingCreated::class, 1);
+    }
+
+    public function test_a_snapshot_conflict_that_keeps_happening_is_thrown(): void
+    {
+        $attempts = $this->snapshotConflictOnCreating(PHP_INT_MAX);
+        Event::fake([RatingCreated::class]);
+
+        try {
+            User::create()->rate(Product::create(), 4);
+            $this->fail('The snapshot conflict was swallowed.');
+        } catch (QueryException $exception) {
+            $this->assertTrue(RatingManager::isSnapshotConflict($exception));
+        }
+
+        $this->assertSame(3, $attempts->count);
+        $this->assertSame(0, Rating::query()->count());
+        $this->assertSame(0, DB::transactionLevel());
+        Event::assertNotDispatched(RatingCreated::class);
+    }
+
+    public function test_a_snapshot_conflict_inside_a_transaction_is_left_to_the_caller(): void
+    {
+        $attempts = $this->snapshotConflictOnCreating(1);
+        Event::fake([RatingCreated::class]);
+        $user = User::create();
+        $product = Product::create();
+
+        DB::beginTransaction();
+
+        try {
+            $user->rate($product, 4);
+            $this->fail('The snapshot conflict was retried inside the caller\'s transaction.');
+        } catch (QueryException $exception) {
+            $this->assertTrue(RatingManager::isSnapshotConflict($exception));
+        } finally {
+            DB::rollBack();
+        }
+
+        $this->assertSame(1, $attempts->count);
+        Event::assertNotDispatched(RatingCreated::class);
+    }
+
+    public function test_only_error_1020_is_a_snapshot_conflict(): void
+    {
+        $conflict = new PDOException('SQLSTATE[HY000]: General error: 1020 Record has changed since last read in table \'ratings\'; try restarting transaction');
+        $conflict->errorInfo = ['HY000', 1020, "Record has changed since last read in table 'ratings'; try restarting transaction"];
+        $deadlock = new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock');
+        $deadlock->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+
+        $this->assertTrue(RatingManager::isSnapshotConflict(new QueryException('select 1', [], $conflict)));
+        $this->assertFalse(RatingManager::isSnapshotConflict(new QueryException('select 1', [], $deadlock)));
+    }
+
     public function test_a_pair_that_keeps_vanishing_after_a_unique_violation_is_thrown_not_looped(): void
     {
         $attempts = $this->violateOnCreating(
@@ -378,6 +467,13 @@ class IntegrityTest extends TestCase
             'sqlite pair' => ['23000', 'UNIQUE constraint failed: ratings.rateable_type, ratings.rateable_id, ratings.rater_type, ratings.rater_id', 19, true],
             'sqlite other' => ['23000', 'UNIQUE constraint failed: ratings.slug', 19, false],
             'not unique' => ['23000', 'NOT NULL constraint failed: ratings.value', 19, false],
+            'mysql other quoting the pair' => ['23000', "Duplicate entry 'ratings_unique_pair' for key 'ratings.ratings_slug_unique'", 1062, false],
+            'mariadb pair' => ['23000', "Duplicate entry 'x' for key 'ratings_unique_pair'", 1586, true],
+            'pgsql pair with prefix' => ['23505', "ERROR:  duplicate key value violates unique constraint \"ratings_unique_pair\"\nDETAIL:  Key (slug)=(x) already exists.", 7, true],
+            'pgsql other quoting the pair' => ['23505', "ERROR:  duplicate key value violates unique constraint \"ratings_slug_unique\"\nDETAIL:  Key (slug)=(ratings_unique_pair) already exists.", 7, false],
+            'sqlsrv pair' => ['23000', "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY constraint 'ratings_unique_pair'. Cannot insert duplicate key in object 'dbo.ratings'.", 2627, true],
+            'sqlsrv other quoting the pair' => ['23000', "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY constraint 'ratings_slug_unique'. The duplicate key value is (ratings_unique_pair).", 2627, false],
+            'sqlite pair columns as a prefix' => ['23000', 'UNIQUE constraint failed: ratings.rateable_type, ratings.rateable_id, ratings.rater_type, ratings.rater_id, ratings.slug', 19, false],
         ];
     }
 
@@ -390,6 +486,64 @@ class IntegrityTest extends TestCase
         $pdo->errorInfo = [$sqlState, $code, $message];
 
         $this->assertSame($pair, RatingManager::isPairViolation(new QueryException('insert ...', [], $pdo), new Rating));
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: int, 2: string}>
+     */
+    public function errorsWithSpoofingBindings(): array
+    {
+        return [
+            'incorrect value' => ['HY000', 1366, "Incorrect decimal value: 'x' for column 'value' at row 1"],
+            'another unique index' => ['23000', 1062, "Duplicate entry 'x' for key 'ratings.ratings_slug_unique'"],
+            'not null' => ['23000', 19, 'NOT NULL constraint failed: ratings.value'],
+        ];
+    }
+
+    /**
+     * Laravel quotes the statement's bindings in the exception message: a
+     * stored morph type, key or comment that contains the pair index's name
+     * or MariaDB's snapshot-conflict text must not make the error look like a
+     * lost insert or a conflict to retry.
+     *
+     * @dataProvider errorsWithSpoofingBindings
+     */
+    public function test_stored_values_quoting_the_magic_text_do_not_change_how_an_error_is_handled(string $sqlState, int $code, string $driverMessage): void
+    {
+        $previous = Relation::morphMap();
+        Relation::morphMap([
+            'Record has changed since last read; ratings_unique_pair' => User::class,
+        ]);
+
+        try {
+            $attempts = new stdClass;
+            $attempts->count = 0;
+
+            Rating::creating(function (Rating $rating) use ($attempts, $sqlState, $code, $driverMessage) {
+                $attempts->count++;
+                $pdo = new PDOException('SQLSTATE['.$sqlState.']: Error: '.$code.' '.$driverMessage);
+                $pdo->errorInfo = [$sqlState, $code, $driverMessage];
+
+                throw new QueryException('insert into "ratings" ("rater_type", "comment") values (?, ?)', [
+                    $rating->getAttribute('rater_type'), $rating->getAttribute('comment'),
+                ], $pdo);
+            });
+
+            try {
+                User::create()->rate(Product::create(), 4,
+                    'UNIQUE constraint failed: ratings.rateable_type, ratings.rateable_id, ratings.rater_type, ratings.rater_id'
+                );
+                $this->fail('The database error was swallowed.');
+            } catch (QueryException $exception) {
+                $this->assertStringContainsString('Record has changed since last read; ratings_unique_pair', $exception->getMessage());
+                $this->assertStringContainsString('UNIQUE constraint failed: ratings.rateable_type', $exception->getMessage());
+            }
+
+            $this->assertSame(1, $attempts->count);
+            $this->assertSame(0, Rating::query()->count());
+        } finally {
+            Relation::morphMap($previous, false);
+        }
     }
 
     /**
@@ -409,6 +563,64 @@ class IntegrityTest extends TestCase
         });
 
         return $attempts;
+    }
+
+    /**
+     * Make the first $times inserts of a rating fail as MariaDB's snapshot conflict (error 1020).
+     */
+    private function snapshotConflictOnCreating(int $times): stdClass
+    {
+        $attempts = new stdClass;
+        $attempts->count = 0;
+
+        Rating::creating(function () use ($attempts, $times) {
+            if (++$attempts->count > $times) {
+                return;
+            }
+
+            $message = "Record has changed since last read in table 'ratings'; try restarting transaction";
+            $pdo = new PDOException('SQLSTATE[HY000]: General error: 1020 '.$message);
+            $pdo->errorInfo = ['HY000', 1020, $message];
+
+            throw new QueryException('insert into `ratings` ...', [], $pdo);
+        });
+
+        return $attempts;
+    }
+
+    /**
+     * Whether the database refuses to lock a row changed since the
+     * transaction's snapshot: innodb_snapshot_isolation, on by default from MariaDB 11.6.
+     */
+    private function snapshotIsolation(): bool
+    {
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            return false;
+        }
+
+        try {
+            $row = DB::selectOne('select @@innodb_snapshot_isolation as isolation');
+        } catch (QueryException $exception) {
+            return false; // MySQL and older MariaDB releases have no such variable.
+        }
+
+        return (int) data_get($row, 'isolation') === 1;
+    }
+
+    /**
+     * Run the callback in the caller's transaction and check that a snapshot
+     * conflict reaches the caller as error 1020, with the transaction rolled back.
+     */
+    private function assertSnapshotConflictReachesTheCaller(callable $callback): void
+    {
+        try {
+            DB::transaction($callback);
+            $this->fail('The snapshot conflict was swallowed.');
+        } catch (QueryException $exception) {
+            $this->assertTrue(RatingManager::isSnapshotConflict($exception), $exception->getMessage());
+        }
+
+        $this->assertSame(0, DB::transactionLevel());
     }
 
     private function insertFromAnotherConnection(User $user, Product $product, string $value, ?string $comment): void
