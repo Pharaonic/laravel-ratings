@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Lang;
 use InvalidArgumentException;
+use PDOException;
 use Pharaonic\Laravel\Ratings\Events\RatingCreated;
 use Pharaonic\Laravel\Ratings\Events\RatingRemoved;
 use Pharaonic\Laravel\Ratings\Events\RatingUpdated;
@@ -28,12 +29,15 @@ use UnexpectedValueException;
 /**
  * The one place that reads and writes ratings, shared by CanRate and HasRatings.
  *
- * Every write runs in a transaction on the rating model's connection. Outside
- * a caller's transaction, Laravel runs it again when the database reports a
- * deadlock or a locked SQLite file, up to ATTEMPTS times; inside one, the
- * error goes to the caller, because the database already rolled the caller's
- * transaction back. Events are dispatched after the write's own transaction,
- * so inside a caller's transaction they come before that transaction commits.
+ * Outside a caller's transaction, every write runs in a transaction of its
+ * own on the rating model's connection, and runs again when the database
+ * reports a deadlock, a locked SQLite file, or a MariaDB snapshot conflict
+ * (error 1020), up to ATTEMPTS times. Inside a caller's transaction the write
+ * joins it without a savepoint of its own, and those errors go to the caller:
+ * the database already rolled the caller's whole transaction back.
+ *
+ * Events are dispatched once the outermost transaction on the connection
+ * commits (now, when none is open), and never when it rolls back.
  *
  * @internal
  */
@@ -145,9 +149,15 @@ final class RatingManager
             return false;
         }
 
-        $deleted = (bool) $rating->getConnection()->transaction(function () use ($rating) {
-            return self::delete($rating);
-        }, self::ATTEMPTS);
+        $connection = $rating->getConnection();
+
+        // One statement: inside a caller's transaction it needs no savepoint, so
+        // a deadlock or snapshot conflict reaches the caller's own handling.
+        $deleted = $connection->transactionLevel() > 0
+            ? self::delete($rating)
+            : (bool) $connection->transaction(function () use ($rating) {
+                return self::delete($rating);
+            }, self::ATTEMPTS);
 
         if ($deleted) {
             self::dispatch($rating, new RatingRemoved($rating, $rater, $rateable));
@@ -446,23 +456,50 @@ final class RatingManager
     }
 
     /**
-     * Run the write in a transaction, and again in a new one when the write
-     * ended its own transaction after a refused insert (see write()).
+     * Run the write: in the caller's transaction when one is open, otherwise
+     * in a transaction of its own, again in a new one when the write ended
+     * its transaction after a refused insert (see write()), or when MariaDB
+     * refused a locking read with a snapshot conflict.
+     *
+     * Outside a caller's transaction, the pair is first looked up without a
+     * transaction. When it exists, the write's first read is then the locking
+     * one, so the transaction takes no snapshot before it locks the row: with
+     * innodb_snapshot_isolation (on by default from MariaDB 11.6), a locking
+     * read of a row changed since the transaction's snapshot fails with error
+     * 1020 and rolls the whole transaction back.
      *
      * @param  array{rater_type: string, rater_id: string, rateable_type: string, rateable_id: string}  $pair
      * @return array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}
      *
      * @throws RuntimeException when the pair's row keeps vanishing
+     * @throws QueryException when the database keeps refusing the write, or inside a caller's transaction
      */
     private static function writeInTransactions(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment): array
     {
         $connection = self::newModel()->getConnection();
 
+        if ($connection->transactionLevel() > 0) {
+            $result = self::write($pair, $rateable, $value, $commentGiven, $comment, false, false);
+
+            // A write that does not own its transaction never gives up the pair.
+            return $result ?? throw self::vanished();
+        }
+
         for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
-            /** @var array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null $result */
-            $result = $connection->transaction(function () use ($pair, $rateable, $value, $commentGiven, $comment) {
-                return self::write($pair, $rateable, $value, $commentGiven, $comment);
-            }, self::ATTEMPTS);
+            $exists = self::find($pair) !== null;
+
+            try {
+                /** @var array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null $result */
+                $result = $connection->transaction(function () use ($pair, $rateable, $value, $commentGiven, $comment, $exists) {
+                    return self::write($pair, $rateable, $value, $commentGiven, $comment, true, $exists);
+                }, self::ATTEMPTS);
+            } catch (QueryException $exception) {
+                if ($attempt === self::ATTEMPTS || ! self::isSnapshotConflict($exception)) {
+                    throw $exception;
+                }
+
+                continue;
+            }
 
             if ($result !== null) {
                 return $result;
@@ -473,11 +510,46 @@ final class RatingManager
     }
 
     /**
+     * Whether MariaDB refused a read or write because the row changed since
+     * the transaction's snapshot (ER_CHECKREAD, error 1020, raised when
+     * innodb_snapshot_isolation is on). MariaDB rolls the whole transaction back.
+     */
+    public static function isSnapshotConflict(QueryException $exception): bool
+    {
+        [, $driverCode] = self::driverError($exception);
+
+        return $driverCode === 1020 || $driverCode === '1020';
+    }
+
+    /**
+     * The SQLSTATE, the driver's error code and the driver's own error text,
+     * without the statement and bindings Laravel appends to the message.
+     *
+     * @return array{0: string, 1: int|string|null, 2: string}
+     */
+    private static function driverError(QueryException $exception): array
+    {
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
+        $sqlState = isset($errorInfo[0]) && is_string($errorInfo[0]) ? $errorInfo[0] : (string) $exception->getCode();
+        $driverCode = isset($errorInfo[1]) && (is_int($errorInfo[1]) || is_string($errorInfo[1])) ? $errorInfo[1] : null;
+
+        if (isset($errorInfo[2]) && is_string($errorInfo[2])) {
+            return [$sqlState, $driverCode, $errorInfo[2]];
+        }
+
+        // No errorInfo: the driver's message, without PDO's "SQLSTATE[...]: ...: code " prefix.
+        $previous = $exception->getPrevious();
+        $message = $previous instanceof PDOException ? $previous->getMessage() : '';
+
+        return [$sqlState, $driverCode, (string) preg_replace('/\\ASQLSTATE\\[\\w+\\]: [^:]*: (?:\\d+ )?/', '', $message)];
+    }
+
+    /**
      * Create, update, or keep the pair's rating, inside the write's transaction.
      *
-     * When the pair's unique index refuses the insert and this is the
-     * outermost transaction, returns null, and rate() runs the write again in
-     * a new transaction. On MySQL and MariaDB, the refused insert leaves a
+     * When the pair's unique index refuses the insert and the write owns its
+     * transaction, returns null, and rate() runs the write again in a new
+     * transaction. On MySQL and MariaDB, the refused insert leaves a
      * shared lock on the row that won; several refused calls that each then
      * ask for the exclusive lock deadlock one another. Ending the transaction
      * lets go of the shared lock, and the next one locks the row exclusively
@@ -488,14 +560,16 @@ final class RatingManager
      * @return array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null
      *                                                                                                      the status, the rating, and its value and comment before the write
      */
-    private static function write(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment): ?array
+    private static function write(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment, bool $owned, bool $exists): ?array
     {
         self::lockSqlite();
 
         for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
             // The first read may come from the transaction's snapshot. After a
-            // miss, a locking read returns the row as it is committed now.
-            $locked = $attempt > 1;
+            // miss, a locking read returns the row as it is committed now. When
+            // the pair existed before the write's own transaction began, the
+            // first read is the locking one, so no snapshot comes before it.
+            $locked = $attempt > 1 || ($owned && $exists);
             $rating = self::find($pair, $locked);
 
             if ($rating === null) {
@@ -505,7 +579,7 @@ final class RatingManager
                     return ['created', $rating, null, null];
                 }
 
-                if (self::newModel()->getConnection()->transactionLevel() === 1) {
+                if ($owned) {
                     return null;
                 }
 
