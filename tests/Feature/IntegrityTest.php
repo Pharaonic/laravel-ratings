@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pharaonic\Laravel\Ratings\Tests\Feature;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
@@ -466,6 +467,13 @@ class IntegrityTest extends TestCase
             'sqlite pair' => ['23000', 'UNIQUE constraint failed: ratings.rateable_type, ratings.rateable_id, ratings.rater_type, ratings.rater_id', 19, true],
             'sqlite other' => ['23000', 'UNIQUE constraint failed: ratings.slug', 19, false],
             'not unique' => ['23000', 'NOT NULL constraint failed: ratings.value', 19, false],
+            'mysql other quoting the pair' => ['23000', "Duplicate entry 'ratings_unique_pair' for key 'ratings.ratings_slug_unique'", 1062, false],
+            'mariadb pair' => ['23000', "Duplicate entry 'x' for key 'ratings_unique_pair'", 1586, true],
+            'pgsql pair with prefix' => ['23505', "ERROR:  duplicate key value violates unique constraint \"ratings_unique_pair\"\nDETAIL:  Key (slug)=(x) already exists.", 7, true],
+            'pgsql other quoting the pair' => ['23505', "ERROR:  duplicate key value violates unique constraint \"ratings_slug_unique\"\nDETAIL:  Key (slug)=(ratings_unique_pair) already exists.", 7, false],
+            'sqlsrv pair' => ['23000', "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY constraint 'ratings_unique_pair'. Cannot insert duplicate key in object 'dbo.ratings'.", 2627, true],
+            'sqlsrv other quoting the pair' => ['23000', "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY constraint 'ratings_slug_unique'. The duplicate key value is (ratings_unique_pair).", 2627, false],
+            'sqlite pair columns as a prefix' => ['23000', 'UNIQUE constraint failed: ratings.rateable_type, ratings.rateable_id, ratings.rater_type, ratings.rater_id, ratings.slug', 19, false],
         ];
     }
 
@@ -478,6 +486,64 @@ class IntegrityTest extends TestCase
         $pdo->errorInfo = [$sqlState, $code, $message];
 
         $this->assertSame($pair, RatingManager::isPairViolation(new QueryException('insert ...', [], $pdo), new Rating));
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: int, 2: string}>
+     */
+    public function errorsWithSpoofingBindings(): array
+    {
+        return [
+            'incorrect value' => ['HY000', 1366, "Incorrect decimal value: 'x' for column 'value' at row 1"],
+            'another unique index' => ['23000', 1062, "Duplicate entry 'x' for key 'ratings.ratings_slug_unique'"],
+            'not null' => ['23000', 19, 'NOT NULL constraint failed: ratings.value'],
+        ];
+    }
+
+    /**
+     * Laravel quotes the statement's bindings in the exception message: a
+     * stored morph type, key or comment that contains the pair index's name
+     * or MariaDB's snapshot-conflict text must not make the error look like a
+     * lost insert or a conflict to retry.
+     *
+     * @dataProvider errorsWithSpoofingBindings
+     */
+    public function test_stored_values_quoting_the_magic_text_do_not_change_how_an_error_is_handled(string $sqlState, int $code, string $driverMessage): void
+    {
+        $previous = Relation::morphMap();
+        Relation::morphMap([
+            'Record has changed since last read; ratings_unique_pair' => User::class,
+        ]);
+
+        try {
+            $attempts = new stdClass;
+            $attempts->count = 0;
+
+            Rating::creating(function (Rating $rating) use ($attempts, $sqlState, $code, $driverMessage) {
+                $attempts->count++;
+                $pdo = new PDOException('SQLSTATE['.$sqlState.']: Error: '.$code.' '.$driverMessage);
+                $pdo->errorInfo = [$sqlState, $code, $driverMessage];
+
+                throw new QueryException('insert into "ratings" ("rater_type", "comment") values (?, ?)', [
+                    $rating->getAttribute('rater_type'), $rating->getAttribute('comment'),
+                ], $pdo);
+            });
+
+            try {
+                User::create()->rate(Product::create(), 4,
+                    'UNIQUE constraint failed: ratings.rateable_type, ratings.rateable_id, ratings.rater_type, ratings.rater_id'
+                );
+                $this->fail('The database error was swallowed.');
+            } catch (QueryException $exception) {
+                $this->assertStringContainsString('Record has changed since last read; ratings_unique_pair', $exception->getMessage());
+                $this->assertStringContainsString('UNIQUE constraint failed: ratings.rateable_type', $exception->getMessage());
+            }
+
+            $this->assertSame(1, $attempts->count);
+            $this->assertSame(0, Rating::query()->count());
+        } finally {
+            Relation::morphMap($previous, false);
+        }
     }
 
     /**
