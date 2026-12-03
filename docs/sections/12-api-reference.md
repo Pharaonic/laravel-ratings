@@ -64,6 +64,7 @@ For the model that receives ratings.
 | `rateable()` | `MorphTo` the rated model. |
 | `whereRater(Model $rater)` | Scope: ratings given by the rater. |
 | `whereRateable(Model $rateable)` | Scope: ratings of the rated model. |
+| `Rating::withoutRatingEvents(callable $callback)` | Run the callback without the package events and return its result. See [Events](#events). |
 
 `value` and `comment` are fillable.
 
@@ -75,7 +76,7 @@ For the model that receives ratings.
 | `RatingUpdated` | `$rating`, `$rater`, `$rateable`, `$previousValue`, `$previousComment` |
 | `RatingRemoved` | `$rating`, `$rater`, `$rateable` |
 
-All in `Pharaonic\Laravel\Ratings\Events`.
+All in `Pharaonic\Laravel\Ratings\Events`, dispatched once the outermost transaction commits, and not when the `events` setting is `false` or inside `Rating::withoutRatingEvents()`.
 
 ### Exceptions
 
@@ -84,3 +85,6 @@ All in `Pharaonic\Laravel\Ratings\Events`.
 | `InvalidArgumentException` | An unsaved model in a write, a value that is not a number or not on the scale, an invalid comment, an invalid minimum average. |
 | `UnexpectedValueException` | An invalid scale, or a direct save of a rating whose rated model no longer exists. |
 | `RuntimeException` | A model event cancelled the save, or the rating kept being deleted while it was written. |
+| `Illuminate\Database\QueryException` | A database error the package does not retry, such as a deadlock or a MariaDB snapshot conflict (error 1020) inside your transaction. |
+
+Messages follow the application's locale (English and Arabic included).
