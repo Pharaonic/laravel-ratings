@@ -24,6 +24,7 @@ class ServiceProviderTest extends TestCase
         $this->assertSame(5, $this->app['config']->get('pharaonic.ratings.max'));
         $this->assertSame(1, $this->app['config']->get('pharaonic.ratings.step'));
         $this->assertTrue($this->app['config']->get('pharaonic.ratings.cleanup_on_delete'));
+        $this->assertTrue($this->app['config']->get('pharaonic.ratings.events'));
     }
 
     public function test_the_configuration_is_published_to_config_pharaonic(): void
