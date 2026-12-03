@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
@@ -20,10 +22,8 @@ class CreatePharaonicRatingsTable extends Migration
 {
     /**
      * Run the migrations.
-     *
-     * @return void
      */
-    public function up()
+    public function up(): void
     {
         $model = RatingManager::newModel();
         $name = $model->getTable();
@@ -37,7 +37,7 @@ class CreatePharaonicRatingsTable extends Migration
             ));
         }
 
-        $schema->create($name, function (Blueprint $table) use ($name) {
+        $schema->create($name, function (Blueprint $table) use ($name): void {
             $table->bigIncrements('id');
             $table->string('rater_type', 191);
             $table->string('rater_id', 64);
@@ -56,10 +56,8 @@ class CreatePharaonicRatingsTable extends Migration
 
     /**
      * Reverse the migrations.
-     *
-     * @return void
      */
-    public function down()
+    public function down(): void
     {
         $model = RatingManager::newModel();
 

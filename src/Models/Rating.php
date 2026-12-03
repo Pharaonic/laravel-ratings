@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Models;
 
 use Illuminate\Database\Eloquent\Builder;
@@ -49,7 +51,7 @@ class Rating extends Model
     {
         parent::boot();
 
-        static::saving(function (Rating $rating) {
+        static::saving(function (Rating $rating): void {
             $rating->assertOnScale();
         });
     }
