@@ -18,13 +18,13 @@ Each write locks the rating's row before it reads what the rating holds. Concurr
 
 ### Removal during a write
 
-When another request deletes the rating while `rate()` is writing it, `rate()` creates it again, so its result describes a rating that exists. If the row keeps vanishing (3 times in a row), it throws a `RuntimeException` you can retry, rather than reporting a rating that was not stored.
+When another request deletes the rating while `rate()` is writing it, `rate()` creates it again, so its result describes a rating that exists. If the row keeps vanishing (5 times in a row), it throws a `RuntimeException` you can retry, rather than reporting a rating that was not stored.
 
 ### Transactions and retries
 
 Each write runs on the rating model's connection:
 
-- outside a transaction of yours, in a transaction of its own. A deadlock, a locked SQLite database, or a MariaDB snapshot conflict (below) is retried up to 3 times;
+- outside a transaction of yours, in a transaction of its own. A deadlock, a lock wait timeout, a locked SQLite database, or a MariaDB snapshot conflict (below) runs the transaction again after a short random pause, up to 5 runs in all, whatever mix of errors it meets. The errors are recognized from the database's error code, never from the message;
 - inside one, as part of your transaction. Those errors go to you, because the database already rolled your whole transaction back: retry the whole transaction yourself;
 - the insert runs in a savepoint, so a refused duplicate leaves your PostgreSQL transaction usable;
 - any other database error, including a violation of another unique index of yours, is thrown at once, never retried or hidden.
