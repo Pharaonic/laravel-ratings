@@ -2,11 +2,16 @@
 - Laravel Package {color=blue}
 - {release.label} {color=green}
 - {package.license} License {color=purple}
+- AI Ready {color=violet}
 :::
 
 # Ratings
 
 Ratings lets any Eloquent model rate any other: a user rates a product, a customer rates a course, a bot scores a comment. Each rater has one rating per model, with a value on a scale and an optional comment. `rate()` creates or updates it and tells you which one happened, and the aggregates you need for a product page (average, count, sum, distribution) are single SQL queries.
+
+:::success AI Ready
+Laravel Ratings ships Laravel Boost resources: a guideline loaded in every session and a `ratings-development` skill loaded when your agent works on ratings. Run `php artisan boost:install` and Claude Code, Cursor, Codex, Copilot or Gemini CLI write correct code for rating, scales and aggregates. See [AI Ready](#ai-ready).
+:::
 
 :::features
 ### One Rating Per Rater {icon="badge-check"}
@@ -26,6 +31,9 @@ Average, count, sum, and distribution of a model's ratings come from the databas
 
 ### Any Model, Any Key {icon="database"}
 Integer, UUID, and ULID keys and morph map aliases work on both sides, through native Eloquent relations.
+
+### AI Ready {icon="bot"}
+Laravel Boost guideline and skill included, so php artisan boost:install teaches your coding agent the package.
 :::
 
 :::info Quick Tip

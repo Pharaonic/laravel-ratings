@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 
 test('a comment is kept exactly as given', function () {
     foreach (['Nice', '  Nice  ', "Line one\nLine two", 'Ölçü ✓ 😀', '0', str_repeat('a', 65535)] as $comment) {
