@@ -11,6 +11,8 @@ return [
     'step' => 1,
 
     'cleanup_on_delete' => true,
+
+    'events' => true,
 ];
 ```
 
@@ -21,6 +23,7 @@ return [
 | `max` | `5` | The highest value a rating may take. |
 | `step` | `1` | The distance between two allowed values: `min`, `min + step`, `min + 2 * step`, … up to `max`. |
 | `cleanup_on_delete` | `true` | Delete the ratings a model gave or received when it is deleted (or force deleted). |
+| `events` | `true` | Dispatch `RatingCreated`, `RatingUpdated`, and `RatingRemoved` once the change commits. See [Events](#events). |
 
 ### The table name
 
@@ -37,3 +40,13 @@ Set `table` before the first `php artisan migrate`. Changing it afterwards does 
 ```
 
 `step` must be greater than 0, `max` greater than `min`, and `max - min` a whole number of steps, so that `max` is itself a valid rating. A scale that breaks these rules throws an `UnexpectedValueException` the first time it is used. See [Rating Scales](#rating-scales) for per-model scales and what happens to stored ratings when a scale changes.
+
+### Translations
+
+The package's messages, such as the exception thrown for a value off the scale, follow the application's locale. English and Arabic are included. Publish them to change a message or add a language:
+
+```bash
+php artisan vendor:publish --tag=ratings-translations
+```
+
+They land in the application's `lang/vendor/ratings/{locale}/messages.php` (`lang_path()`, `resources/lang` on applications that still use it).
