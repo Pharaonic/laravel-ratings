@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Pharaonic\Laravel\Ratings\Support\RatingScale;
 
 test('numbers normalize to canonical decimal strings', function (mixed $value, string $canonical) {

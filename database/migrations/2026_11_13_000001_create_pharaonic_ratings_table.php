@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
@@ -20,24 +22,18 @@ class CreatePharaonicRatingsTable extends Migration
 {
     /**
      * Run the migrations.
-     *
-     * @return void
      */
-    public function up()
+    public function up(): void
     {
         $model = RatingManager::newModel();
         $name = $model->getTable();
         $schema = Schema::connection($model->getConnectionName());
 
         if ($schema->hasTable($name)) {
-            throw new RuntimeException(sprintf(
-                'The [%s] table already exists, so pharaonic/laravel-ratings cannot create it. '
-                .'Set pharaonic.ratings.table to another name, or move the existing table out of the way.',
-                $name
-            ));
+            throw new RuntimeException(RatingManager::message('table_exists', ['table' => $name]));
         }
 
-        $schema->create($name, function (Blueprint $table) use ($name) {
+        $schema->create($name, function (Blueprint $table) use ($name): void {
             $table->bigIncrements('id');
             $table->string('rater_type', 191);
             $table->string('rater_id', 64);
@@ -56,10 +52,8 @@ class CreatePharaonicRatingsTable extends Migration
 
     /**
      * Reverse the migrations.
-     *
-     * @return void
      */
-    public function down()
+    public function down(): void
     {
         $model = RatingManager::newModel();
 

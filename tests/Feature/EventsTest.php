@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Pharaonic\Laravel\Ratings\Events\RatingCreated;
@@ -185,7 +187,7 @@ test('direct model writes dispatch model events only', function () {
     Event::assertNotDispatched(RatingUpdated::class);
 });
 
-test('events come after the write and inside a callers transaction', function () {
+test('events come after the write and after the callers commit', function () {
     $user = User::create();
     $product = Product::create();
     $seen = [];
@@ -198,15 +200,39 @@ test('events come after the write and inside a callers transaction', function ()
     $this->assertSame([[0, true]], $seen);
 
     $seen = [];
-    DB::transaction(function () use ($user) {
+    DB::transaction(function () use ($user, &$seen) {
         $user->rate(Product::create(), 4);
+        $this->assertSame([], $seen);
     });
 
-    // Inside a caller's transaction, the event comes before that transaction commits.
-    $this->assertSame([[1, true]], $seen);
+    // Inside a caller's transaction, the event waits for that transaction to commit.
+    $this->assertSame([[0, true]], $seen);
 });
 
-test('events for a write the caller rolls back are still dispatched', function () {
+test('events wait for the outermost commit', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+    $product = Product::create();
+
+    DB::transaction(function () use ($user, $product) {
+        DB::transaction(function () use ($user, $product) {
+            $user->rate($product, 4);
+            $user->rate($product, 5);
+        });
+
+        // The inner commit is not enough.
+        Event::assertNotDispatched(RatingCreated::class);
+        Event::assertNotDispatched(RatingUpdated::class);
+
+        $user->unrate($product);
+    });
+
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
+    Event::assertDispatchedTimes(RatingUpdated::class, 1);
+    Event::assertDispatchedTimes(RatingRemoved::class, 1);
+});
+
+test('events for a write the caller rolls back are dropped', function () {
     Event::fake(RATING_EVENTS);
     $user = User::create();
     $product = Product::create();
@@ -215,7 +241,185 @@ test('events for a write the caller rolls back are still dispatched', function (
     $user->rate($product, 4);
     DB::rollBack();
 
-    // Documented: listeners that must only see committed ratings run after the caller's transaction.
-    Event::assertDispatchedTimes(RatingCreated::class, 1);
+    Event::assertNotDispatched(RatingCreated::class);
     $this->assertSame(0, Rating::query()->count());
+
+    // A later, unrelated commit does not bring them back.
+    DB::transaction(function () {
+        Product::create();
+    });
+
+    Event::assertNotDispatched(RatingCreated::class);
+});
+
+test('an inner commit followed by an outer rollback dispatches nothing', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+    $product = Product::create();
+
+    try {
+        DB::transaction(function () use ($user, $product) {
+            DB::transaction(function () use ($user, $product) {
+                $user->rate($product, 4);
+            });
+
+            throw new RuntimeException('Outer rollback');
+        });
+    } catch (RuntimeException $exception) {
+        $this->assertSame('Outer rollback', $exception->getMessage());
+    }
+
+    Event::assertNotDispatched(RatingCreated::class);
+    $this->assertSame(0, Rating::query()->count());
+});
+
+test('an inner rollback drops only its own events', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+    $kept = Product::create();
+    $dropped = Product::create();
+
+    DB::transaction(function () use ($user, $kept, $dropped) {
+        $user->rate($kept, 4);
+
+        try {
+            DB::transaction(function () use ($user, $dropped) {
+                $user->rate($dropped, 4);
+
+                throw new RuntimeException('Inner rollback');
+            });
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Inner rollback', $exception->getMessage());
+        }
+    });
+
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
+    Event::assertDispatched(RatingCreated::class, function (RatingCreated $event) use ($kept) {
+        return $event->rateable === $kept;
+    });
+});
+
+test('events can be turned off', function () {
+    Event::fake(RATING_EVENTS);
+    $this->app['config']->set('pharaonic.ratings.events', false);
+    $user = User::create();
+    $product = Product::create();
+
+    $this->assertTrue($user->rate($product, 4)->created());
+    $this->assertTrue($user->rate($product, 5)->updated());
+    $this->assertTrue($user->unrate($product));
+
+    Event::assertNotDispatched(RatingCreated::class);
+    Event::assertNotDispatched(RatingUpdated::class);
+    Event::assertNotDispatched(RatingRemoved::class);
+});
+
+test('without rating events suppresses nested scopes and returns the result', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+    $product = Product::create();
+
+    $result = Rating::withoutRatingEvents(function () use ($user, $product) {
+        $user->rate($product, 4);
+
+        Rating::withoutRatingEvents(function () use ($user, $product) {
+            $user->rate($product, 5);
+        });
+
+        // Still suppressed after the inner scope ended.
+        $user->unrate($product);
+
+        return 'done';
+    });
+
+    $this->assertSame('done', $result);
+    Event::assertNotDispatched(RatingCreated::class);
+    Event::assertNotDispatched(RatingUpdated::class);
+    Event::assertNotDispatched(RatingRemoved::class);
+
+    // Events come back after the scope.
+    $user->rate($product, 3);
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
+});
+
+test('without rating events restores the state when the callback throws', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+    $product = Product::create();
+
+    try {
+        Rating::withoutRatingEvents(function () {
+            throw new RuntimeException('Failed');
+        });
+    } catch (RuntimeException $exception) {
+        $this->assertSame('Failed', $exception->getMessage());
+    }
+
+    $user->rate($product, 4);
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
+});
+
+test('a change made inside the scope stays silent when its transaction commits later', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+    $silent = Product::create();
+    $loud = Product::create();
+
+    DB::transaction(function () use ($user, $silent, $loud) {
+        Rating::withoutRatingEvents(function () use ($user, $silent) {
+            $user->rate($silent, 4);
+        });
+
+        $user->rate($loud, 4);
+    });
+
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
+    Event::assertDispatched(RatingCreated::class, function (RatingCreated $event) use ($loud) {
+        return $event->rateable === $loud;
+    });
+});
+
+test('suppression does not affect other events', function () {
+    $user = User::create();
+    $product = Product::create();
+    $saved = 0;
+    $other = 0;
+    Rating::saved(function () use (&$saved) {
+        $saved++;
+    });
+    Event::listen('audit.other', function () use (&$other) {
+        $other++;
+    });
+
+    Rating::withoutRatingEvents(function () use ($user, $product) {
+        $user->rate($product, 4);
+        Event::dispatch('audit.other');
+    });
+
+    $this->assertSame(1, $saved);
+    $this->assertSame(1, $other);
+});
+
+test('consecutive operations do not share event state', function () {
+    Event::fake(RATING_EVENTS);
+    $user = User::create();
+
+    // A first operation that fails inside a suppressed scope and a rolled-back transaction.
+    try {
+        Rating::withoutRatingEvents(function () use ($user) {
+            DB::transaction(function () use ($user) {
+                $user->rate(Product::create(), 4);
+
+                throw new RuntimeException('First operation failed');
+            });
+        });
+    } catch (RuntimeException $exception) {
+        $this->assertSame('First operation failed', $exception->getMessage());
+    }
+
+    // The next operation, as the next job in the same worker, is unaffected.
+    $this->assertSame(0, DB::transactionLevel());
+    $user->rate(Product::create(), 4);
+
+    Event::assertDispatchedTimes(RatingCreated::class, 1);
 });
