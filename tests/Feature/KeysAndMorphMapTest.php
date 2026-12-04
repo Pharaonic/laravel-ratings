@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Pharaonic\Laravel\Ratings\Models\Rating;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Bot;
+use Pharaonic\Laravel\Ratings\Tests\Fixtures\CodeModel;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Comment;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Post;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Product;
@@ -105,6 +106,47 @@ class KeysAndMorphMapTest extends TestCase
 
         $product->delete();
         $this->assertSame(0, Rating::query()->count());
+    }
+
+    public function test_string_keys_that_differ_only_by_case_follow_the_ratings_table_collation(): void
+    {
+        $user = User::create();
+        $lower = CodeModel::create(['id' => 'abc']);
+        $upper = CodeModel::create(['id' => 'ABC']);
+        $this->assertSame(2, CodeModel::query()->count());
+
+        $this->assertTrue($user->rate($lower, 4)->created());
+        $second = $user->rate($upper, 2);
+
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            // SQLite and PostgreSQL compare the ids case-sensitively: two pairs.
+            $this->assertTrue($second->created());
+            $this->assertSame(2, Rating::query()->count());
+            $this->assertSame(4.0, $lower->averageRating());
+            $this->assertSame(2.0, $upper->averageRating());
+
+            return;
+        }
+
+        // MySQL and MariaDB compare them with the table's case-insensitive
+        // collation (utf8mb4_unicode_ci): both keys are one pair, whose row
+        // keeps the key it was created with.
+        $this->assertTrue($second->updated());
+        $this->assertSame(1, Rating::query()->count());
+        $this->assertSame('abc', $second->rating()->rateable_id);
+        $this->assertSame(2.0, $lower->averageRating());
+        $this->assertSame(2.0, $upper->averageRating());
+        $this->assertTrue($user->hasRated($upper));
+
+        // A binary collation on the id columns makes them two pairs.
+        $user->unrate($lower);
+        DB::statement('alter table ratings modify rater_id varchar(64) collate utf8mb4_bin not null, modify rateable_id varchar(64) collate utf8mb4_bin not null');
+
+        $this->assertTrue($user->rate($lower, 4)->created());
+        $this->assertTrue($user->rate($upper, 2)->created());
+        $this->assertSame(2, Rating::query()->count());
+        $this->assertSame(4.0, $lower->averageRating());
+        $this->assertSame(2.0, $upper->averageRating());
     }
 
     public function test_a_model_whose_key_does_not_fit_is_refused(): void

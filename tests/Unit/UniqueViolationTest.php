@@ -7,7 +7,7 @@ namespace Pharaonic\Laravel\Ratings\Tests\Unit;
 use Illuminate\Database\QueryException;
 use PDOException;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 use PHPUnit\Framework\TestCase;
 
 class UniqueViolationTest extends TestCase

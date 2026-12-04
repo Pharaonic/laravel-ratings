@@ -117,17 +117,121 @@ class DeletionTest extends TestCase
         $this->assertSame(0, Rating::query()->count());
     }
 
-    public function test_cleanup_can_be_turned_off(): void
+    public function test_cleanup_on_force_delete_can_be_turned_off(): void
+    {
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_force_delete', false);
+        $user = User::create();
+        $product = Product::create();
+        $member = SoftDeletableMember::create();
+        $post = SoftDeletablePost::create();
+        $user->rate($product, 4);
+        $member->rate($post, 3);
+
+        // A model without SoftDeletes is deleted permanently: the same setting.
+        $product->delete();
+        $user->delete();
+        $post->forceDelete();
+        $member->forceDelete();
+
+        $this->assertSame(2, Rating::query()->count());
+    }
+
+    public function test_cleanup_on_soft_delete_deletes_the_ratings_and_a_restore_does_not_bring_them_back(): void
+    {
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_soft_delete', true);
+        $member = SoftDeletableMember::create();
+        $post = SoftDeletablePost::create();
+        $other = SoftDeletablePost::create();
+        $member->rate($post, 4);
+        $member->rate($other, 2);
+        SoftDeletableMember::create()->rate($other, 5);
+        Event::fake([RatingRemoved::class]);
+
+        $post->delete();
+
+        $this->assertSame(2, Rating::query()->count());
+        $this->assertSame(0, $post->ratings()->count());
+
+        $post->restore();
+        $this->assertSame(0, $post->ratings()->count());
+
+        $member->delete();
+
+        $this->assertSame(1, Rating::query()->count());
+        $this->assertSame(5.0, $other->averageRating());
+        Event::assertNotDispatched(RatingRemoved::class);
+    }
+
+    public function test_cleanup_on_soft_delete_does_not_change_permanent_deletes(): void
+    {
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_soft_delete', true);
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_force_delete', false);
+        $user = User::create();
+        $product = Product::create();
+        $member = SoftDeletableMember::create();
+        $post = SoftDeletablePost::create();
+        $user->rate($product, 4);
+        $member->rate($post, 3);
+
+        $product->delete();
+
+        $this->assertSame(2, Rating::query()->count());
+
+        $post->delete();
+
+        $this->assertSame(1, Rating::query()->count());
+    }
+
+    public function test_the_deprecated_cleanup_on_delete_set_to_false_keeps_the_ratings_on_a_permanent_delete(): void
     {
         $this->app['config']->set('pharaonic.ratings.cleanup_on_delete', false);
         $user = User::create();
         $product = Product::create();
+        $member = SoftDeletableMember::create();
+        $post = SoftDeletablePost::create();
         $user->rate($product, 4);
+        $member->rate($post, 3);
 
         $product->delete();
         $user->delete();
+        $post->forceDelete();
 
-        $this->assertSame(1, Rating::query()->count());
+        $this->assertSame(2, Rating::query()->count());
+    }
+
+    public function test_the_deprecated_cleanup_on_delete_does_not_turn_on_a_cleanup_that_is_off(): void
+    {
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_delete', true);
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_force_delete', false);
+        $user = User::create();
+        $product = Product::create();
+        $member = SoftDeletableMember::create();
+        $post = SoftDeletablePost::create();
+        $user->rate($product, 4);
+        $member->rate($post, 3);
+
+        $product->delete();
+        $post->delete();
+
+        $this->assertSame(2, Rating::query()->count());
+    }
+
+    public function test_the_deprecated_cleanup_on_delete_set_to_true_keeps_the_default_cleanup(): void
+    {
+        $this->app['config']->set('pharaonic.ratings.cleanup_on_delete', true);
+        $user = User::create();
+        $product = Product::create();
+        $member = SoftDeletableMember::create();
+        $post = SoftDeletablePost::create();
+        $user->rate($product, 4);
+        $member->rate($post, 3);
+
+        $post->delete();
+        $this->assertSame(2, Rating::query()->count());
+
+        $product->delete();
+        $post->forceDelete();
+        $this->assertSame(0, Rating::query()->count());
     }
 
     public function test_a_bulk_query_delete_skips_model_events_and_leaves_the_ratings(): void

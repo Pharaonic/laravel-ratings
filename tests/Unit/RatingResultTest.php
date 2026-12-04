@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Pharaonic\Laravel\Ratings\Tests\Unit;
 
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingResult;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingResult;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -82,5 +82,26 @@ class RatingResultTest extends TestCase
         $this->assertSame(4, $result->current());
         $this->assertSame(2, $result->previous());
         $this->assertTrue($result->updated());
+    }
+
+    public function test_the_name_before_6_2_0_is_a_deprecated_alias(): void
+    {
+        $old = 'Pharaonic\\Laravel\\Ratings\\Support\\RatingResult';
+        $result = new RatingResult('created', new Rating, null, 5);
+
+        $this->assertTrue(class_exists($old));
+        $this->assertInstanceOf($old, $result);
+        $this->assertSame(RatingResult::class, (new ReflectionClass($old))->getName());
+
+        // In a fresh process, the old name loads the class through the autoloader.
+        $code = 'require '.var_export(realpath(__DIR__.'/../../vendor/autoload.php'), true).';'
+            .' echo class_exists('.var_export($old, true).') ? (new ReflectionClass('.var_export($old, true).'))->getName() : \'missing\';';
+        $process = proc_open([PHP_BINARY, '-r', $code], [1 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($process);
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        proc_close($process);
+
+        $this->assertSame(RatingResult::class, $output);
     }
 }

@@ -123,6 +123,75 @@ class CustomModelTest extends TestCase
         $this->assertSame(0, DB::connection('secondary')->table('ratings')->count());
     }
 
+    public function test_the_connection_setting_puts_the_table_and_every_query_there(): void
+    {
+        $this->app['config']->set('database.connections.secondary', $this->app['config']->get('database.connections.testing'));
+        $kernel = $this->app->make(Kernel::class);
+        $this->assertSame(0, $kernel->call('migrate:rollback'));
+        $this->app['config']->set('pharaonic.ratings.connection', 'secondary');
+        $this->assertSame(0, $kernel->call('migrate'));
+
+        $this->assertTrue(Schema::connection('secondary')->hasTable('ratings'));
+
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            // Two in-memory SQLite connections are two databases.
+            $this->assertFalse(Schema::hasTable('ratings'));
+        }
+
+        Event::fake([RatingCreated::class, RatingUpdated::class, RatingRemoved::class]);
+        $user = User::create();
+        $product = Product::create();
+        $result = $user->rate($product, 4, 'Good');
+
+        $this->assertSame(Rating::class, get_class($result->rating()));
+        $this->assertSame('secondary', $result->rating()->getConnectionName());
+        $this->assertSame('secondary', (new Rating)->getConnectionName());
+        $this->assertSame(1, DB::connection('secondary')->table('ratings')->count());
+        $this->assertTrue($user->rate($product, 5)->updated());
+        $this->assertTrue($user->hasRated($product));
+        $this->assertSame('secondary', $user->ratingFor($product)?->getConnectionName());
+        $this->assertSame('secondary', $product->ratings()->firstOrFail()->getConnectionName());
+        $this->assertCount(1, $user->givenRatings()->get());
+        $this->assertSame(1, $product->ratingsCount());
+        $this->assertSame(5.0, $product->averageRating());
+        $this->assertSame(5, $product->ratingsSum());
+        $this->assertSame([5 => 1], $product->ratingDistribution());
+        $this->assertSame(1, Rating::query()->whereRater($user)->count());
+        $this->assertTrue($user->unrate($product));
+        $this->assertSame(0, DB::connection('secondary')->table('ratings')->count());
+        Event::assertDispatched(RatingCreated::class);
+        Event::assertDispatched(RatingUpdated::class);
+        Event::assertDispatched(RatingRemoved::class);
+
+        // Cleanup on delete runs on the configured connection.
+        $user->rate($product, 3);
+        $product->delete();
+        $this->assertSame(0, DB::connection('secondary')->table('ratings')->count());
+
+        // The migration's down() drops the table there.
+        $this->assertSame(0, $kernel->call('migrate:rollback'));
+        $this->assertFalse(Schema::connection('secondary')->hasTable('ratings'));
+    }
+
+    public function test_a_model_that_sets_its_own_connection_keeps_it_over_the_setting(): void
+    {
+        $this->app['config']->set('pharaonic.ratings.connection', 'other');
+
+        $this->assertSame('secondary', (new SecondaryRating)->getConnectionName());
+        $this->assertSame('other', (new Rating)->getConnectionName());
+        $this->assertSame('given', (new Rating)->setConnection('given')->getConnectionName());
+    }
+
+    public function test_an_empty_connection_setting_uses_the_default_connection(): void
+    {
+        foreach ([null, ''] as $setting) {
+            $this->app['config']->set('pharaonic.ratings.connection', $setting);
+
+            $this->assertNull((new Rating)->getConnectionName());
+            $this->assertSame(DB::connection()->getName(), (new Rating)->getConnection()->getName());
+        }
+    }
+
     public function test_the_configured_table_setting_names_the_table_unless_the_model_sets_one(): void
     {
         $this->app['config']->set('pharaonic.ratings.table', 'scores');

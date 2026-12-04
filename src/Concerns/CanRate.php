@@ -7,8 +7,8 @@ namespace Pharaonic\Laravel\Ratings\Concerns;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
-use Pharaonic\Laravel\Ratings\Support\RatingResult;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingResult;
 
 /**
  * For a model that rates other models, such as a user.
@@ -16,7 +16,7 @@ use Pharaonic\Laravel\Ratings\Support\RatingResult;
 trait CanRate
 {
     /**
-     * Delete the ratings the model gave when it is deleted (not soft deleted).
+     * Delete the ratings the model gave when it is deleted, as the cleanup settings say.
      */
     public static function bootCanRate(): void
     {
