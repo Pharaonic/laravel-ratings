@@ -1,5 +1,19 @@
 ## Upgrade Guide
 
+### From 10.1 to 10.2
+
+No code changes are needed: `composer update pharaonic/laravel-ratings`. Deprecated, still working:
+
+- **`cleanup_on_delete` is now `cleanup_on_force_delete`.** In a published `config/pharaonic/ratings.php`, rename the key. Until you do, `cleanup_on_delete => false` still keeps the ratings on a permanent delete. The new `cleanup_on_soft_delete` (default `false`) can delete them on a soft delete too.
+- **`RatingResult` moved to `Pharaonic\Laravel\Ratings\ValueObjects\RatingResult`.** The old name, `Pharaonic\Laravel\Ratings\Support\RatingResult`, is an alias of the same class: type declarations and `instanceof` checks that use it keep working. Change your imports when you can.
+
+New: the `connection` setting (default `null`, the default connection) puts the ratings table on another connection, and the `model` setting is now documented.
+
+Behavior changes:
+
+- **Retries.** Outside your transaction, a write that hits a deadlock, a lock wait timeout, a locked SQLite database, or a MariaDB snapshot conflict (error 1020) now runs up to 5 times in all, after a short random pause, instead of up to 3 times for each kind of error. Inside your transaction nothing changes: the error goes to you.
+- **Tests with `RefreshDatabase`.** The transaction `RefreshDatabase` wraps a test in no longer counts as yours: events are dispatched at once outside your test's own transactions, and when its outermost transaction commits, so `Event::fake()` sees them.
+
 ### From 10.0 to 10.1
 
 No code changes are needed: `composer update pharaonic/laravel-ratings`. These behaviors change:
