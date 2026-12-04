@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Models;
 
 use Illuminate\Database\Eloquent\Builder;
@@ -7,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
+use Pharaonic\Laravel\Ratings\Support\EventSwitch;
 use Pharaonic\Laravel\Ratings\Support\RatingManager;
 use Pharaonic\Laravel\Ratings\Support\RatingScale;
 use UnexpectedValueException;
@@ -49,9 +52,27 @@ class Rating extends Model
     {
         parent::boot();
 
-        static::saving(function (Rating $rating) {
+        static::saving(function (Rating $rating): void {
             $rating->assertOnScale();
         });
+    }
+
+    /**
+     * Run the callback without dispatching RatingCreated, RatingUpdated, or
+     * RatingRemoved for the ratings it writes or removes, and return its
+     * result. Scopes nest, the previous state comes back even when the
+     * callback throws, and a change made inside the scope stays silent when
+     * its transaction commits later. Laravel's own events and the Rating
+     * model's Eloquent events are not affected.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public static function withoutRatingEvents(callable $callback): mixed
+    {
+        return EventSwitch::suppress($callback);
     }
 
     /**
@@ -175,7 +196,7 @@ class Rating extends Model
         $value = RatingScale::fromDatabase($this->attributes['value'] ?? null);
 
         if ($value === null) {
-            throw new InvalidArgumentException('A rating needs a value.');
+            throw new InvalidArgumentException(RatingManager::message('missing_value'));
         }
 
         $rateable = RatingManager::rateableOf($this);
