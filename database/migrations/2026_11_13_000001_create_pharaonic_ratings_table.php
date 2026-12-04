@@ -5,7 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 
 /**
  * One row per rater and rateable pair. The ids are strings, so integer, UUID
