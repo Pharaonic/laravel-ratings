@@ -9,6 +9,7 @@
   <a href="https://packagist.org/packages/Pharaonic/laravel-ratings" target="_blank"><img src="https://img.shields.io/static/v1?label=Packagist&message=pharaonic/laravel-ratings&color=blue&logo=packagist&logoColor=white" alt="Source"></a>
   <a href="https://packagist.org/packages/pharaonic/laravel-ratings" target="_blank"><img src="https://poser.pugx.org/pharaonic/laravel-ratings/v" alt="Packagist Version"></a>
   <a href="https://packagist.org/packages/pharaonic/laravel-ratings" target="_blank"><img src="https://poser.pugx.org/pharaonic/laravel-ratings/downloads" alt="Packagist Downloads"></a>
+  <a href="https://pharaonic.dev/packages/laravel/ratings#ai-ready" target="_blank"><img src="https://img.shields.io/static/v1?label=AI%20Ready&message=Laravel%20Boost&color=8B5CF6&style=flat-square" alt="AI Ready: Laravel Boost"></a>
 </p>
 
 <h3 align="center">Polymorphic ratings for Eloquent models: one rating per rater, with a value on a scale and an optional comment.</h3>
@@ -21,7 +22,7 @@ composer require pharaonic/laravel-ratings
 php artisan migrate
 ```
 
-The service provider is registered automatically, and `migrate` creates the `ratings` table. Publish the migration only to change it (`--tag=ratings-migrations`), and the configuration only to rename the table, change the default 1 to 5 scale, or turn off cleanup on delete:
+The service provider is registered automatically, and `migrate` creates the `ratings` table. Publish the migration only to change it (`--tag=ratings-migrations`), and the configuration only to move or rename the table, use your own Rating model, change the default 1 to 5 scale, or change the cleanup on soft and force deletes:
 
 ```bash
 php artisan vendor:publish --tag=ratings-config
