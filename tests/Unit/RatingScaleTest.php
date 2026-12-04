@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Pharaonic\Laravel\Ratings\Tests\Unit;
 
 use InvalidArgumentException;
-use Pharaonic\Laravel\Ratings\Support\RatingScale;
 use Pharaonic\Laravel\Ratings\Tests\TestCase;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingScale;
 use UnexpectedValueException;
 
 class RatingScaleTest extends TestCase

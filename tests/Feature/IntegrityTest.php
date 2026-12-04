@@ -15,7 +15,7 @@ use PDOException;
 use Pharaonic\Laravel\Ratings\Events\RatingCreated;
 use Pharaonic\Laravel\Ratings\Events\RatingUpdated;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Product;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\User;
 use Pharaonic\Laravel\Ratings\Tests\TestCase;
@@ -329,7 +329,7 @@ class IntegrityTest extends TestCase
             $this->assertStringContainsString('Deadlock found', $exception->getMessage());
         }
 
-        $this->assertSame(3, $attempts->count);
+        $this->assertSame(5, $attempts->count);
         $this->assertSame(0, Rating::query()->count());
         $this->assertSame(0, DB::transactionLevel());
         Event::assertNotDispatched(RatingCreated::class);
@@ -381,7 +381,7 @@ class IntegrityTest extends TestCase
             $this->assertTrue(RatingManager::isSnapshotConflict($exception));
         }
 
-        $this->assertSame(3, $attempts->count);
+        $this->assertSame(5, $attempts->count);
         $this->assertSame(0, Rating::query()->count());
         $this->assertSame(0, DB::transactionLevel());
         Event::assertNotDispatched(RatingCreated::class);
@@ -409,6 +409,58 @@ class IntegrityTest extends TestCase
         Event::assertNotDispatched(RatingCreated::class);
     }
 
+    public function test_deadlocks_and_snapshot_conflicts_share_one_budget_of_five_runs(): void
+    {
+        $deadlocks = $this->deadlockOnCreating(2);
+        $conflicts = $this->snapshotConflictOnCreating(PHP_INT_MAX);
+        Event::fake([RatingCreated::class]);
+
+        try {
+            User::create()->rate(Product::create(), 4);
+            $this->fail('The snapshot conflict was swallowed.');
+        } catch (QueryException $exception) {
+            $this->assertTrue(RatingManager::isSnapshotConflict($exception));
+        }
+
+        // Two deadlocks, then three snapshot conflicts: five runs in all.
+        $this->assertSame(5, $deadlocks->count);
+        $this->assertSame(3, $conflicts->count);
+        $this->assertSame(0, Rating::query()->count());
+        $this->assertSame(0, DB::transactionLevel());
+        Event::assertNotDispatched(RatingCreated::class);
+    }
+
+    public function test_concurrency_errors_are_read_from_error_info_only(): void
+    {
+        $error = static function (string $sqlState, int $code, string $text, string $message = ''): QueryException {
+            $pdo = new PDOException($message !== '' ? $message : 'SQLSTATE['.$sqlState.']: '.$code.' '.$text);
+            $pdo->errorInfo = [$sqlState, $code, $text];
+
+            return new QueryException('update ratings set comment = ?', [$message], $pdo);
+        };
+
+        $retried = [
+            'MySQL deadlock' => $error('40001', 1213, 'Deadlock found when trying to get lock; try restarting transaction'),
+            'MySQL lock wait timeout' => $error('HY000', 1205, 'Lock wait timeout exceeded; try restarting transaction'),
+            'MariaDB snapshot conflict' => $error('HY000', 1020, "Record has changed since last read in table 'ratings'"),
+            'PostgreSQL deadlock' => $error('40P01', 7, 'ERROR:  deadlock detected'),
+            'PostgreSQL serialization failure' => $error('40001', 7, 'ERROR:  could not serialize access'),
+            'SQLite busy' => $error('HY000', 5, 'database is locked'),
+            'SQLite locked' => $error('HY000', 6, 'database table is locked'),
+        ];
+
+        foreach ($retried as $name => $exception) {
+            $this->assertTrue(RatingManager::isConcurrencyError($exception), $name);
+            // Laravel's DeadlockException wraps the QueryException.
+            $this->assertTrue(RatingManager::isConcurrencyError(new PDOException($exception->getMessage(), 0, $exception)), $name.' wrapped');
+        }
+
+        // A binding that quotes a deadlock is not one.
+        $this->assertFalse(RatingManager::isConcurrencyError($error('23000', 1062, "Duplicate entry 'x' for key 'other'", 'Deadlock found when trying to get lock')));
+        $this->assertFalse(RatingManager::isConcurrencyError($error('HY000', 1305, 'SAVEPOINT trans2 does not exist')));
+        $this->assertFalse(RatingManager::isConcurrencyError(new PDOException('Deadlock found when trying to get lock')));
+    }
+
     public function test_only_error_1020_is_a_snapshot_conflict(): void
     {
         $conflict = new PDOException('SQLSTATE[HY000]: General error: 1020 Record has changed since last read in table \'ratings\'; try restarting transaction');
@@ -431,10 +483,10 @@ class IntegrityTest extends TestCase
             User::create()->rate(Product::create(), 4);
             $this->fail('A pair that kept vanishing was reported as rated.');
         } catch (RuntimeException $exception) {
-            $this->assertStringContainsString('deleted while it was being written, 3 times in a row', $exception->getMessage());
+            $this->assertStringContainsString('deleted while it was being written, 5 times in a row', $exception->getMessage());
         }
 
-        $this->assertSame(3, $attempts->count);
+        $this->assertSame(5, $attempts->count);
         $this->assertSame(0, Rating::query()->count());
         Event::assertNotDispatched(RatingCreated::class);
         Event::assertNotDispatched(RatingUpdated::class);

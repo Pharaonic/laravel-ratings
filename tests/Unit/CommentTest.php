@@ -6,7 +6,7 @@ namespace Pharaonic\Laravel\Ratings\Tests\Unit;
 
 use InvalidArgumentException;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 use PHPUnit\Framework\TestCase;
 
 class CommentTest extends TestCase

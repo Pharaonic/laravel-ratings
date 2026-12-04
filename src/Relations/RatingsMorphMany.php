@@ -7,7 +7,7 @@ namespace Pharaonic\Laravel\Ratings\Relations;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 
 /**
  * The ratings relation of a rater or rateable model.

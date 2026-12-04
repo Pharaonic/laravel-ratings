@@ -8,12 +8,12 @@ use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingResult;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Bot;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Comment;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Product;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\User;
 use Pharaonic\Laravel\Ratings\Tests\TestCase;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingResult;
 
 class RatingTest extends TestCase
 {
