@@ -21,7 +21,7 @@ composer require pharaonic/laravel-ratings
 php artisan migrate
 ```
 
-The service provider is registered automatically, and `migrate` creates the `ratings` table. Publish the migration only to change it (`--tag=ratings-migrations`), and the configuration only to rename the table, change the default 1 to 5 scale, or turn off cleanup on delete:
+The service provider is registered automatically, and `migrate` creates the `ratings` table. Publish the migration only to change it (`--tag=ratings-migrations`), and the configuration only to move or rename the table, use your own Rating model, change the default 1 to 5 scale, or change the cleanup on soft and force deletes:
 
 ```bash
 php artisan vendor:publish --tag=ratings-config

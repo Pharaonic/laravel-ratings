@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Console\Kernel;
+use Pharaonic\Laravel\Ratings\Tests\RefreshDatabaseTestCase;
 use Pharaonic\Laravel\Ratings\Tests\TestCase;
 
 uses(TestCase::class)->in('Feature', 'Unit');
+uses(RefreshDatabaseTestCase::class)->in('RefreshDatabase');
 
 /**
  * The package migration, as Laravel records it.
