@@ -595,7 +595,7 @@ final class RatingManager
      * (SQLSTATE 40001 or 40P01, MySQL and MariaDB 1213), a lock wait timeout
      * (1205), MariaDB's snapshot conflict (1020), or a busy or locked SQLite
      * database (5, 6). Read from errorInfo only, never from the message, which
-     * quotes the bindings. Laravel's DeadlockException, thrown from Laravel 8
+     * quotes the bindings. Laravel's DeadlockException, thrown from Laravel 9
      * when such an error ends a nested transaction, is read through the
      * QueryException it wraps.
      */
