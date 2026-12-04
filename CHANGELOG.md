@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Supports PHP 8.6.
 - The `connection` option (default `null`, the application's default connection): the migration creates the ratings table there, and every read, write, relation, aggregate, and cleanup uses it. A rating model that sets its own `$connection` keeps it.
 - The `cleanup_on_soft_delete` (default `false`) and `cleanup_on_force_delete` (default `true`) options: delete a model's ratings on a soft delete, or keep them on a permanent delete (a force delete, or the delete of a model without `SoftDeletes`).
 - Laravel Boost resources: a guideline (`resources/boost/guidelines/core.blade.php`) and a `ratings-development` skill, installed with `php artisan boost:install`, and an AI Ready docs section. Boost 2 installs both.

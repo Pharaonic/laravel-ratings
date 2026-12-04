@@ -4,7 +4,7 @@ Install the package with Composer and create its table.
 
 ### Requirements
 
-- PHP 8.3, 8.4 or 8.5
+- PHP 8.3, 8.4, 8.5 or 8.6
 - Laravel 13
 - MySQL 5.7+, MariaDB 10.6+, PostgreSQL, or SQLite
 
@@ -48,11 +48,11 @@ The file is published to `config/pharaonic/ratings.php`.
 
 ### Tested Databases
 
-This release line is tested on PHP 8.3, 8.4 and 8.5 with Laravel 13 against:
+This release line is tested on PHP 8.3, 8.4, 8.5 and 8.6 with Laravel 13 against:
 
 | Database | Versions tested |
 | --- | --- |
-| SQLite | the versions bundled with PHP 8.3, 8.4 and 8.5 |
+| SQLite | the versions bundled with PHP 8.3, 8.4, 8.5 and 8.6 |
 | MySQL | 5.7, 8.4 |
 | MariaDB | 10.6 |
 | PostgreSQL | 16 |
