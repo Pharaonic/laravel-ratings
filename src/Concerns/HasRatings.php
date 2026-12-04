@@ -8,9 +8,9 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
-use Pharaonic\Laravel\Ratings\Support\RatingResult;
-use Pharaonic\Laravel\Ratings\Support\RatingScale;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingResult;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingScale;
 
 /**
  * For a model that other models rate, such as a product.
@@ -18,7 +18,7 @@ use Pharaonic\Laravel\Ratings\Support\RatingScale;
 trait HasRatings
 {
     /**
-     * Delete the ratings the model received when it is deleted (not soft deleted).
+     * Delete the ratings the model received when it is deleted, as the cleanup settings say.
      */
     public static function bootHasRatings(): void
     {

@@ -1,6 +1,6 @@
 ## Deletes and Soft Deletes
 
-When a model that uses `CanRate` or `HasRatings` is deleted, the ratings it gave or received are deleted with it. A model with both traits loses both.
+When a model that uses `CanRate` or `HasRatings` is deleted permanently, the ratings it gave or received are deleted with it. A model with both traits loses both.
 
 ```php
 $product->delete(); // its ratings are gone
@@ -9,7 +9,7 @@ $user->delete();    // the ratings it gave are gone
 
 ### Soft deletes
 
-A soft delete keeps every rating, so restoring the model brings its ratings back. A force delete removes them:
+By default a soft delete keeps every rating, so restoring the model brings its ratings back. A force delete removes them:
 
 ```php
 $post->delete();       // soft delete: ratings kept
@@ -17,13 +17,28 @@ $post->restore();      // the same ratings, average included
 $post->forceDelete();  // ratings deleted
 ```
 
-### Turning cleanup off
+### The cleanup settings
 
-Set `cleanup_on_delete` to `false` to keep the ratings of deleted models, for example when you archive them yourself:
+Two settings decide, one for each kind of delete:
+
+| Key | Default | Covers |
+| --- | --- | --- |
+| `cleanup_on_soft_delete` | `false` | A soft delete. |
+| `cleanup_on_force_delete` | `true` | A permanent delete: a force delete, or the delete of a model without `SoftDeletes`. |
+
+Set `cleanup_on_soft_delete` to `true` to delete the ratings as soon as a model is soft deleted. The delete cannot be undone: `restore()` brings the model back without its ratings.
 
 ```php title="config/pharaonic/ratings.php"
-'cleanup_on_delete' => false,
+'cleanup_on_soft_delete' => true,
 ```
+
+Set `cleanup_on_force_delete` to `false` to keep the ratings of permanently deleted models, for example when you archive them yourself:
+
+```php title="config/pharaonic/ratings.php"
+'cleanup_on_force_delete' => false,
+```
+
+`cleanup_on_delete`, the name of `cleanup_on_force_delete` before 8.2.0, is deprecated but still read: set to `false`, it keeps the ratings on a permanent delete, whatever `cleanup_on_force_delete` says. It never turns a cleanup on, and does not affect soft deletes.
 
 ### What the cleanup does not cover
 

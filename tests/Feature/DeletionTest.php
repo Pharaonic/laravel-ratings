@@ -106,16 +106,115 @@ test('a force delete deletes the ratings', function () {
     $this->assertSame(0, Rating::query()->count());
 });
 
-test('cleanup can be turned off', function () {
+test('cleanup on force delete can be turned off', function () {
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_force_delete', false);
+    $user = User::create();
+    $product = Product::create();
+    $member = SoftDeletableMember::create();
+    $post = SoftDeletablePost::create();
+    $user->rate($product, 4);
+    $member->rate($post, 3);
+
+    // A model without SoftDeletes is deleted permanently: the same setting.
+    $product->delete();
+    $user->delete();
+    $post->forceDelete();
+    $member->forceDelete();
+
+    $this->assertSame(2, Rating::query()->count());
+});
+
+test('cleanup on soft delete deletes the ratings and a restore does not bring them back', function () {
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_soft_delete', true);
+    $member = SoftDeletableMember::create();
+    $post = SoftDeletablePost::create();
+    $other = SoftDeletablePost::create();
+    $member->rate($post, 4);
+    $member->rate($other, 2);
+    SoftDeletableMember::create()->rate($other, 5);
+    Event::fake([RatingRemoved::class]);
+
+    $post->delete();
+
+    $this->assertSame(2, Rating::query()->count());
+    $this->assertSame(0, $post->ratings()->count());
+
+    $post->restore();
+    $this->assertSame(0, $post->ratings()->count());
+
+    $member->delete();
+
+    $this->assertSame(1, Rating::query()->count());
+    $this->assertSame(5.0, $other->averageRating());
+    Event::assertNotDispatched(RatingRemoved::class);
+});
+
+test('cleanup on soft delete does not change permanent deletes', function () {
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_soft_delete', true);
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_force_delete', false);
+    $user = User::create();
+    $product = Product::create();
+    $member = SoftDeletableMember::create();
+    $post = SoftDeletablePost::create();
+    $user->rate($product, 4);
+    $member->rate($post, 3);
+
+    $product->delete();
+
+    $this->assertSame(2, Rating::query()->count());
+
+    $post->delete();
+
+    $this->assertSame(1, Rating::query()->count());
+});
+
+test('the deprecated cleanup on delete set to false keeps the ratings on a permanent delete', function () {
     $this->app['config']->set('pharaonic.ratings.cleanup_on_delete', false);
     $user = User::create();
     $product = Product::create();
+    $member = SoftDeletableMember::create();
+    $post = SoftDeletablePost::create();
     $user->rate($product, 4);
+    $member->rate($post, 3);
 
     $product->delete();
     $user->delete();
+    $post->forceDelete();
 
-    $this->assertSame(1, Rating::query()->count());
+    $this->assertSame(2, Rating::query()->count());
+});
+
+test('the deprecated cleanup on delete does not turn on a cleanup that is off', function () {
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_delete', true);
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_force_delete', false);
+    $user = User::create();
+    $product = Product::create();
+    $member = SoftDeletableMember::create();
+    $post = SoftDeletablePost::create();
+    $user->rate($product, 4);
+    $member->rate($post, 3);
+
+    $product->delete();
+    $post->delete();
+
+    $this->assertSame(2, Rating::query()->count());
+});
+
+test('the deprecated cleanup on delete set to true keeps the default cleanup', function () {
+    $this->app['config']->set('pharaonic.ratings.cleanup_on_delete', true);
+    $user = User::create();
+    $product = Product::create();
+    $member = SoftDeletableMember::create();
+    $post = SoftDeletablePost::create();
+    $user->rate($product, 4);
+    $member->rate($post, 3);
+
+    $post->delete();
+    $this->assertSame(2, Rating::query()->count());
+
+    $product->delete();
+    $post->forceDelete();
+    $this->assertSame(0, Rating::query()->count());
 });
 
 test('a bulk query delete skips model events and leaves the ratings', function () {
