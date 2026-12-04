@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\DB;
 use Pharaonic\Laravel\Ratings\Models\Rating;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Bot;
+use Pharaonic\Laravel\Ratings\Tests\Fixtures\CodeModel;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Comment;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Post;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Product;
@@ -95,6 +96,46 @@ test('a morph map alias is stored and used everywhere', function () {
 
     $product->delete();
     $this->assertSame(0, Rating::query()->count());
+});
+
+test('string keys that differ only by case follow the ratings table collation', function () {
+    $user = User::create();
+    $lower = CodeModel::create(['id' => 'abc']);
+    $upper = CodeModel::create(['id' => 'ABC']);
+    $this->assertSame(2, CodeModel::query()->count());
+
+    $this->assertTrue($user->rate($lower, 4)->created());
+    $second = $user->rate($upper, 2);
+
+    if (DB::connection()->getDriverName() !== 'mysql') {
+        // SQLite and PostgreSQL compare the ids case-sensitively: two pairs.
+        $this->assertTrue($second->created());
+        $this->assertSame(2, Rating::query()->count());
+        $this->assertSame(4.0, $lower->averageRating());
+        $this->assertSame(2.0, $upper->averageRating());
+
+        return;
+    }
+
+    // MySQL and MariaDB compare them with the table's case-insensitive
+    // collation (utf8mb4_unicode_ci): both keys are one pair, whose row
+    // keeps the key it was created with.
+    $this->assertTrue($second->updated());
+    $this->assertSame(1, Rating::query()->count());
+    $this->assertSame('abc', $second->rating()->rateable_id);
+    $this->assertSame(2.0, $lower->averageRating());
+    $this->assertSame(2.0, $upper->averageRating());
+    $this->assertTrue($user->hasRated($upper));
+
+    // A binary collation on the id columns makes them two pairs.
+    $user->unrate($lower);
+    DB::statement('alter table ratings modify rater_id varchar(64) collate utf8mb4_bin not null, modify rateable_id varchar(64) collate utf8mb4_bin not null');
+
+    $this->assertTrue($user->rate($lower, 4)->created());
+    $this->assertTrue($user->rate($upper, 2)->created());
+    $this->assertSame(2, Rating::query()->count());
+    $this->assertSame(4.0, $lower->averageRating());
+    $this->assertSame(2.0, $upper->averageRating());
 });
 
 test('a model whose key does not fit is refused', function () {

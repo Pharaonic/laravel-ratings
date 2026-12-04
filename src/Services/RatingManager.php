@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Pharaonic\Laravel\Ratings\Support;
+namespace Pharaonic\Laravel\Ratings\Services;
 
+use Closure;
 use Illuminate\Container\Container;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
@@ -22,6 +24,10 @@ use Pharaonic\Laravel\Ratings\Events\RatingRemoved;
 use Pharaonic\Laravel\Ratings\Events\RatingUpdated;
 use Pharaonic\Laravel\Ratings\Models\Rating;
 use Pharaonic\Laravel\Ratings\Relations\RatingsMorphMany;
+use Pharaonic\Laravel\Ratings\Support\EventSwitch;
+use Pharaonic\Laravel\Ratings\Support\Transactions;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingResult;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingScale;
 use RuntimeException;
 use Stringable;
 use UnexpectedValueException;
@@ -30,11 +36,14 @@ use UnexpectedValueException;
  * The one place that reads and writes ratings, shared by CanRate and HasRatings.
  *
  * Outside a caller's transaction, every write runs in a transaction of its
- * own on the rating model's connection, and runs again when the database
- * reports a deadlock, a locked SQLite file, or a MariaDB snapshot conflict
- * (error 1020), up to ATTEMPTS times. Inside a caller's transaction the write
- * joins it without a savepoint of its own, and those errors go to the caller:
- * the database already rolled the caller's whole transaction back.
+ * own on the rating model's connection, and runs again, after a short
+ * jittered pause, when the database reports a deadlock, a lock wait timeout,
+ * a locked SQLite file, or a MariaDB snapshot conflict (error 1020): ATTEMPTS
+ * runs at most, one budget for all of them. Laravel is not asked to retry
+ * (no attempts are passed to transaction()), because Laravel 12.29+ also
+ * retries error 1020 and lines would differ. Inside a caller's transaction
+ * the write joins it without a savepoint of its own, and those errors go to
+ * the caller: the database already rolled the caller's whole transaction back.
  *
  * Events are dispatched once the outermost transaction on the connection
  * commits (now, when none is open), and never when it rolls back.
@@ -59,9 +68,11 @@ final class RatingManager
     public const COMMENT_BYTES = 65535;
 
     /**
-     * How many times a write runs when a concurrent request keeps getting in its way.
+     * How many times a write runs, at most, when concurrent requests keep
+     * getting in its way: one budget shared by every retried database error
+     * and by a pair that vanishes under the write.
      */
-    private const ATTEMPTS = 3;
+    private const ATTEMPTS = 5;
 
     /**
      * The rateable of each rating this class is saving, by object id, so the
@@ -153,11 +164,14 @@ final class RatingManager
 
         // One statement: inside a caller's transaction it needs no savepoint, so
         // a deadlock or snapshot conflict reaches the caller's own handling.
+        $runs = 0;
         $deleted = $connection->transactionLevel() > 0
             ? self::delete($rating)
-            : (bool) $connection->transaction(function () use ($rating) {
-                return self::delete($rating);
-            }, self::ATTEMPTS);
+            : (bool) self::retrying($connection, $runs, function () use ($connection, $rating) {
+                return $connection->transaction(function () use ($rating) {
+                    return self::delete($rating);
+                });
+            });
 
         if ($deleted) {
             self::dispatch($rating, new RatingRemoved($rating, $rater, $rateable));
@@ -305,15 +319,16 @@ final class RatingManager
     }
 
     /**
-     * Delete the ratings of a model that is being deleted, unless it is only soft deleted.
+     * Delete the ratings of a model that is being deleted, when the cleanup
+     * setting for that kind of delete says so: cleanup_on_soft_delete for a
+     * soft delete, cleanup_on_force_delete for a force delete or the delete
+     * of a model without SoftDeletes.
      */
     public static function cleanUp(Model $model, string $side): void
     {
-        if (! (bool) Config::get('pharaonic.ratings.cleanup_on_delete', true)) {
-            return;
-        }
+        $soft = method_exists($model, 'isForceDeleting') && ! $model->isForceDeleting();
 
-        if (method_exists($model, 'isForceDeleting') && ! $model->isForceDeleting()) {
+        if (! self::cleansUpOn($soft)) {
             return;
         }
 
@@ -327,6 +342,22 @@ final class RatingManager
             ->where($side.'_type', $model->getMorphClass())
             ->where($side.'_id', $key)
             ->delete();
+    }
+
+    /**
+     * Whether a soft delete, or a permanent one, deletes the model's ratings.
+     * cleanup_on_delete, the name of cleanup_on_force_delete before it, is
+     * still read: false keeps the ratings on a permanent delete.
+     */
+    private static function cleansUpOn(bool $softDelete): bool
+    {
+        if ($softDelete) {
+            return (bool) Config::get('pharaonic.ratings.cleanup_on_soft_delete', false);
+        }
+
+        $legacy = Config::get('pharaonic.ratings.cleanup_on_delete');
+
+        return (bool) Config::get('pharaonic.ratings.cleanup_on_force_delete', true) && ($legacy === null || (bool) $legacy);
     }
 
     /**
@@ -478,8 +509,9 @@ final class RatingManager
     /**
      * Run the write: in the caller's transaction when one is open, otherwise
      * in a transaction of its own, again in a new one when the write ended
-     * its transaction after a refused insert (see write()), or when MariaDB
-     * refused a locking read with a snapshot conflict.
+     * its transaction after a refused insert (see write()), or when the
+     * database refused it with a concurrency error (see retrying()). Both
+     * share one budget of ATTEMPTS runs.
      *
      * Outside a caller's transaction, the pair is first looked up without a
      * transaction. When it exists, the write's first read is then the locking
@@ -492,7 +524,7 @@ final class RatingManager
      * @return array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}
      *
      * @throws RuntimeException when the pair's row keeps vanishing
-     * @throws QueryException when the database keeps refusing the write, or inside a caller's transaction
+     * @throws PDOException when the database keeps refusing the write, or refuses it inside a caller's transaction
      */
     private static function writeInTransactions(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment): array
     {
@@ -505,28 +537,89 @@ final class RatingManager
             return $result ?? throw self::vanished();
         }
 
-        for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
-            $exists = self::find($pair) !== null;
+        $runs = 0;
 
-            try {
-                /** @var array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null $result */
-                $result = $connection->transaction(function () use ($pair, $rateable, $value, $commentGiven, $comment, $exists) {
+        do {
+            /** @var array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null $result */
+            $result = self::retrying($connection, $runs, function () use ($connection, $pair, $rateable, $value, $commentGiven, $comment) {
+                $exists = self::find($pair) !== null;
+
+                return $connection->transaction(function () use ($pair, $rateable, $value, $commentGiven, $comment, $exists) {
                     return self::write($pair, $rateable, $value, $commentGiven, $comment, true, $exists);
-                }, self::ATTEMPTS);
-            } catch (QueryException $exception) {
-                if ($attempt === self::ATTEMPTS || ! self::isSnapshotConflict($exception)) {
-                    throw $exception;
-                }
-
-                continue;
-            }
+                });
+            });
 
             if ($result !== null) {
                 return $result;
             }
-        }
+        } while ($runs < self::ATTEMPTS);
 
         throw self::vanished();
+    }
+
+    /**
+     * Run the callback, and run it again while it fails with a concurrency
+     * error (see isConcurrencyError()), no caller's transaction is open, and
+     * fewer than ATTEMPTS runs were counted in $runs. Every run after a failed
+     * one waits a short, growing, jittered pause, so racing writers stop
+     * colliding. $runs counts every run, and is shared with the caller's own
+     * reruns.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $callback
+     * @return T
+     *
+     * @throws PDOException when the error is not retried
+     */
+    private static function retrying(ConnectionInterface $connection, int &$runs, Closure $callback): mixed
+    {
+        while (true) {
+            $runs++;
+
+            try {
+                return $callback();
+            } catch (PDOException $exception) {
+                if ($runs >= self::ATTEMPTS || $connection->transactionLevel() > 0 || ! self::isConcurrencyError($exception)) {
+                    throw $exception;
+                }
+            }
+
+            usleep(random_int(5000, 20000) * $runs);
+        }
+    }
+
+    /**
+     * Whether the database refused a statement because of a concurrent
+     * transaction, so the whole transaction may run again: a deadlock
+     * (SQLSTATE 40001 or 40P01, MySQL and MariaDB 1213), a lock wait timeout
+     * (1205), MariaDB's snapshot conflict (1020), or a busy or locked SQLite
+     * database (5, 6). Read from errorInfo only, never from the message, which
+     * quotes the bindings. Laravel's DeadlockException, thrown from Laravel 9
+     * when such an error ends a nested transaction, is read through the
+     * QueryException it wraps.
+     */
+    public static function isConcurrencyError(PDOException $exception): bool
+    {
+        $query = $exception instanceof QueryException ? $exception : $exception->getPrevious();
+
+        if (! $query instanceof QueryException) {
+            return false;
+        }
+
+        [$sqlState, $driverCode] = self::driverError($query);
+        $code = is_int($driverCode) || (is_string($driverCode) && ctype_digit($driverCode)) ? (int) $driverCode : null;
+
+        if ($sqlState === '40001' || $sqlState === '40P01') {
+            return true;
+        }
+
+        if (in_array($code, [1020, 1205, 1213], true)) {
+            return true;
+        }
+
+        // SQLite: SQLITE_BUSY and SQLITE_LOCKED. No other driver reports these codes.
+        return $sqlState === 'HY000' && in_array($code, [5, 6], true);
     }
 
     /**

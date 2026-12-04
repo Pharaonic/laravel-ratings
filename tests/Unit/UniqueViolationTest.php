@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\QueryException;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 
 test('only unique violations are recognized', function (string $sqlState, ?int $driverCode, string $message, bool $unique) {
     $pdo = new PDOException('SQLSTATE['.$sqlState.']: Error: '.$driverCode.' '.$message);

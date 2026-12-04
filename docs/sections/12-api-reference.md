@@ -37,7 +37,7 @@ For the model that receives ratings.
 
 ### RatingResult
 
-`Pharaonic\Laravel\Ratings\Support\RatingResult`, returned by `rate()` and `rateBy()`.
+`Pharaonic\Laravel\Ratings\ValueObjects\RatingResult`, returned by `rate()` and `rateBy()`. Its name before 7.2.0, `Pharaonic\Laravel\Ratings\Support\RatingResult`, is a deprecated alias of the same class.
 
 | Method | Description | Returns |
 | --- | --- | --- |
@@ -85,6 +85,6 @@ All in `Pharaonic\Laravel\Ratings\Events`, dispatched once the outermost transac
 | `InvalidArgumentException` | An unsaved model in a write, a value that is not a number or not on the scale, an invalid comment, an invalid minimum average. |
 | `UnexpectedValueException` | An invalid scale, or a direct save of a rating whose rated model no longer exists. |
 | `RuntimeException` | A model event cancelled the save, or the rating kept being deleted while it was written. |
-| `Illuminate\Database\QueryException` | A database error the package does not retry, such as a deadlock or a MariaDB snapshot conflict (error 1020) inside your transaction. |
+| `Illuminate\Database\QueryException` | A database error the package does not retry, such as a deadlock or a MariaDB snapshot conflict (error 1020) inside your transaction, or one that kept happening for 5 runs. |
 
 Messages follow the application's locale (English and Arabic included).
