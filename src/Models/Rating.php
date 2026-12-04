@@ -9,9 +9,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 use Pharaonic\Laravel\Ratings\Support\EventSwitch;
-use Pharaonic\Laravel\Ratings\Support\RatingManager;
-use Pharaonic\Laravel\Ratings\Support\RatingScale;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingScale;
 use UnexpectedValueException;
 
 /**
@@ -73,6 +73,24 @@ class Rating extends Model
     public static function withoutRatingEvents(callable $callback): mixed
     {
         return EventSwitch::suppress($callback);
+    }
+
+    /**
+     * The connection from the pharaonic.ratings.connection setting, unless a
+     * subclass sets $connection or the model was given one. Null means the
+     * application's default connection.
+     *
+     * @return string|null
+     */
+    public function getConnectionName()
+    {
+        if ($this->connection !== null) {
+            return parent::getConnectionName();
+        }
+
+        $connection = Config::get('pharaonic.ratings.connection');
+
+        return is_string($connection) && $connection !== '' ? $connection : null;
     }
 
     /**

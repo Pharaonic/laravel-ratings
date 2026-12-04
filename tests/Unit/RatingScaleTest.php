@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Pharaonic\Laravel\Ratings\Support\RatingScale;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingScale;
 
 test('numbers normalize to canonical decimal strings', function (mixed $value, string $canonical) {
     $this->assertSame($canonical, RatingScale::normalize($value));

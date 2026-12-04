@@ -23,4 +23,7 @@ items:
   - icon: database
     title: Any Model, Any Key
     text: Integer, UUID and ULID keys, morph maps, soft deletes and native Eloquent relations.
+  - icon: bot
+    title: AI Ready
+    text: "Ships a Laravel Boost guideline and a `ratings-development` skill, so `php artisan boost:install` teaches Claude Code, Cursor, Codex or Copilot the whole API."
 ---

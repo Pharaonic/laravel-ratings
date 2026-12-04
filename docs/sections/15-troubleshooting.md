@@ -35,3 +35,7 @@ A custom `withCount()` column comes back as the database returns it. Cast and ro
 ### Old ratings fall outside a new scale
 
 Changing a scale does not rewrite stored ratings. Convert them in a migration, as [Rating Scales](#rating-scales) explains.
+
+### Two models share one rating on MySQL or MariaDB
+
+Their string keys differ only by case, such as `'abc'` and `'ABC'`, and the ratings table compares ids with a case-insensitive collation. Give the id columns a binary collation, as [Morph Maps and Ids](#morph-maps-and-ids) shows.

@@ -19,13 +19,13 @@ breadcrumbs:
 card:
   topic: database
   icon: star
-  tags: ratings rating reviews review stars star rating scores scale comments average distribution eloquent polymorphic morph users products uuid ulid soft deletes events unique index
+  tags: ratings rating reviews review stars star rating scores scale comments average distribution eloquent polymorphic morph users products uuid ulid soft deletes events unique index ai-ready laravel-boost
   description: "Let any Eloquent model rate any other, once per rater, with a value on an exact scale and an optional comment: rate() creates or updates and reports which, and averages, counts and distributions come straight from SQL."
 
 seo:
   title: "{package.fullName} - Polymorphic Star Ratings and Reviews for Eloquent"
   description: "{package.name} adds ratings between any two Laravel Eloquent models: one rating per rater, configurable and per-model scales with exact decimals, optional comments, created/updated/unchanged results, SQL aggregates, and database-enforced uniqueness. {package.downloadsShort}+ downloads, {package.license} licensed."
-  keywords: laravel ratings, laravel rating package, eloquent ratings, laravel star rating, laravel reviews, laravel polymorphic ratings, laravel average rating, laravel rating distribution, laravel rate model, laravel product reviews
+  keywords: laravel ratings, laravel rating package, eloquent ratings, laravel star rating, laravel reviews, laravel polymorphic ratings, laravel average rating, laravel rating distribution, laravel rate model, laravel product reviews, laravel boost, ai ready
   author: Pharaonic
   images:
     - "{package.cover}"
