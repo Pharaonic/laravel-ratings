@@ -5,11 +5,11 @@ declare(strict_types=1);
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Support\Facades\DB;
 use Pharaonic\Laravel\Ratings\Models\Rating;
-use Pharaonic\Laravel\Ratings\Support\RatingResult;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Bot;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Comment;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\Product;
 use Pharaonic\Laravel\Ratings\Tests\Fixtures\User;
+use Pharaonic\Laravel\Ratings\ValueObjects\RatingResult;
 
 test('rate creates the rating and reports it', function () {
     $user = User::create();

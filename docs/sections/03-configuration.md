@@ -4,30 +4,69 @@ Every setting has a default, so the package works without a configuration file. 
 
 ```php title="config/pharaonic/ratings.php"
 return [
+    'connection' => null,
+    'model' => \Pharaonic\Laravel\Ratings\Models\Rating::class,
     'table' => 'ratings',
+
+    'events' => true,
 
     'min' => 1,
     'max' => 5,
     'step' => 1,
 
-    'cleanup_on_delete' => true,
-
-    'events' => true,
+    'cleanup_on_soft_delete' => false,
+    'cleanup_on_force_delete' => true,
 ];
 ```
 
 | Key | Default | Description |
 | --- | --- | --- |
+| `connection` | `null` | The database connection of the ratings table: the migration creates it there, and the package reads and writes it there. `null` is the application's default connection. |
+| `model` | `Models\Rating::class` | The model the package reads, writes, and returns: `Pharaonic\Laravel\Ratings\Models\Rating` or a subclass of it. |
 | `table` | `'ratings'` | The table the migration creates and the package reads and writes. |
+| `events` | `true` | Dispatch `RatingCreated`, `RatingUpdated`, and `RatingRemoved` once the change commits. See [Events](#events). |
 | `min` | `1` | The lowest value a rating may take. |
 | `max` | `5` | The highest value a rating may take. |
 | `step` | `1` | The distance between two allowed values: `min`, `min + step`, `min + 2 * step`, … up to `max`. |
-| `cleanup_on_delete` | `true` | Delete the ratings a model gave or received when it is deleted (or force deleted). |
-| `events` | `true` | Dispatch `RatingCreated`, `RatingUpdated`, and `RatingRemoved` once the change commits. See [Events](#events). |
+| `cleanup_on_soft_delete` | `false` | Delete the ratings a model gave or received when it is soft deleted. See [Deletes and Soft Deletes](#deletion-and-soft-deletes). |
+| `cleanup_on_force_delete` | `true` | Delete them when it is deleted permanently: a force delete, or the delete of a model without `SoftDeletes`. |
 
-### The table name
+`cleanup_on_delete`, the name of `cleanup_on_force_delete` before 8.2.0, is deprecated and still read: set to `false`, it keeps the ratings on a permanent delete, whatever `cleanup_on_force_delete` says. Rename it in a published configuration file.
 
-Set `table` before the first `php artisan migrate`. Changing it afterwards does not rename the existing table: rename it with a migration of your own, then change the setting.
+### The connection and the table
+
+Set `connection` and `table` before the first `php artisan migrate`. Changing them afterwards does not move or rename the existing table: move or rename it with a migration of your own, then change the settings.
+
+```php title="config/pharaonic/ratings.php"
+'connection' => 'reviews',
+'table' => 'product_ratings',
+```
+
+On another connection than your models, everything works except the queries that join the two databases: `whereHas()`-style subqueries, `withCount('ratings')`, and the `whereRatedBy()` and `whereRatingAtLeast()` scopes need both tables on one database.
+
+### Your own Rating model
+
+Set `model` to a subclass of `Pharaonic\Laravel\Ratings\Models\Rating` to add methods, casts, or model events. The package then creates, reads, and returns your model everywhere: `rate()` results, relations, aggregates, cleanup, and events. A `$table` or `$connection` set on the subclass wins over the `table` and `connection` settings, including in the migration.
+
+```php title="app/Models/Rating.php"
+namespace App\Models;
+
+use Pharaonic\Laravel\Ratings\Models\Rating as BaseRating;
+
+class Rating extends BaseRating
+{
+    public function isPositive(): bool
+    {
+        return $this->value >= 4;
+    }
+}
+```
+
+```php title="config/pharaonic/ratings.php"
+'model' => \App\Models\Rating::class,
+```
+
+A class that is not `Rating` or a subclass of it throws an `UnexpectedValueException` the first time the package uses it.
 
 ### The default scale
 
