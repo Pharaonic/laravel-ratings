@@ -2,11 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Pharaonic\Laravel\Ratings\Support;
+namespace Pharaonic\Laravel\Ratings\ValueObjects;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
+use Pharaonic\Laravel\Ratings\Services\RatingManager;
 use UnexpectedValueException;
 
 /**

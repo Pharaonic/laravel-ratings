@@ -22,8 +22,16 @@ The type column holds up to 191 characters. A longer class name throws an `Inval
 
 ### Integer, UUID, and ULID keys
 
-Ids are stored as strings of up to 64 characters, so integer, UUID, and ULID keys share one table, on either side. Relations, eager loading, `whereHas()`, `withCount()`, and both scopes compare the keys as strings, which PostgreSQL requires for integer and UUID columns.
+Ids are stored as strings of up to 64 characters (`rater_id` and `rateable_id`, `varchar(64)`), so integer, UUID, ULID, and other string keys share one table, on either side, with no key type to choose. Relations, eager loading, `whereHas()`, `withCount()`, and both scopes compare the keys as strings, which PostgreSQL requires for integer and UUID columns. An integer key is stored as its decimal digits (`42` as `'42'`).
 
-### The same id, another type
+### String keys and case
 
-A rating is identified by both types and both ids. `User` 1 and `Bot` 1 are different raters, and `Post` 1 and `Product` 1 are different rated models, so each pair has its own rating.
+The id columns compare keys with the table's collation. SQLite and PostgreSQL compare them case-sensitively. MySQL and MariaDB use the connection's collation, case-insensitive by default (`utf8mb4_unicode_ci`): there, two models of one type whose string keys differ only by case, such as `'abc'` and `'ABC'`, are one rated model, and share one rating per rater, kept with the key it was first written with.
+
+Integer, UUID, and ULID keys are not affected: Laravel writes UUIDs and ULIDs in one case. If your string keys can differ only by case, give the id columns a binary collation before you rate anything, in the `up()` method of a migration of your own:
+
+```php
+DB::connection(config('pharaonic.ratings.connection'))->statement('alter table ratings
+    modify rater_id varchar(64) collate utf8mb4_bin not null,
+    modify rateable_id varchar(64) collate utf8mb4_bin not null');
+```
