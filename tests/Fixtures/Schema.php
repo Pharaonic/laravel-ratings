@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pharaonic\Laravel\Ratings\Tests\Fixtures;
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Schema as SchemaFacade;
 
 /**
@@ -33,6 +34,18 @@ final class Schema
 
         SchemaFacade::create('uuid_models', function (Blueprint $table) {
             $table->uuid('id')->primary();
+            $table->string('name')->nullable();
+            $table->timestamps();
+        });
+
+        SchemaFacade::create('code_models', function (Blueprint $table) {
+            $column = $table->string('id', 64)->primary();
+
+            // Keys that differ only by case are different rows, on MySQL too.
+            if (Config::get('database.connections.testing.driver') === 'mysql') {
+                $column->collation('utf8mb4_bin');
+            }
+
             $table->string('name')->nullable();
             $table->timestamps();
         });

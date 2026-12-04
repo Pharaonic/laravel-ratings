@@ -2,6 +2,31 @@
 
 All notable changes to this project are documented here.
 
+## 9.2.0 - Unreleased
+
+### Added
+
+- The `connection` option (default `null`, the application's default connection): the migration creates the ratings table there, and every read, write, relation, aggregate, and cleanup uses it. A rating model that sets its own `$connection` keeps it.
+- The `cleanup_on_soft_delete` (default `false`) and `cleanup_on_force_delete` (default `true`) options: delete a model's ratings on a soft delete, or keep them on a permanent delete (a force delete, or the delete of a model without `SoftDeletes`).
+- Documentation of the `model` option, of how ids are stored, and of MySQL and MariaDB comparing string keys that differ only by case as one key, with a test on each database.
+
+### Changed
+
+- Outside a caller's transaction, a write that hits a deadlock, a lock wait timeout, a locked SQLite database, or a MariaDB snapshot conflict (error 1020) runs again after a short jittered pause, up to 5 runs in all, one budget for every such error and for a rating deleted under the write. Before, Laravel retried deadlocks up to 3 times within each of up to 3 runs. The errors are recognized from `errorInfo`, never from the message. Inside a caller's transaction nothing changes.
+- In an application's tests, the transaction `RefreshDatabase` wraps a test in no longer counts as the outermost transaction: the events are dispatched at once outside the test's own transactions, and when its outermost transaction commits, so `Event::fake()` sees them.
+- `RatingResult` moved to `Pharaonic\Laravel\Ratings\ValueObjects\RatingResult`; the internal `RatingManager` moved to `Services\`, and `RatingScale` to `ValueObjects\`.
+- The configuration file lists `connection`, `model`, `table`, `events`, the scale, then the cleanup options.
+
+### Deprecated
+
+- `cleanup_on_delete`: use `cleanup_on_force_delete`. Set to `false`, it still keeps the ratings on a permanent delete.
+- `Pharaonic\Laravel\Ratings\Support\RatingResult`: an alias of `Pharaonic\Laravel\Ratings\ValueObjects\RatingResult`, so type declarations and `instanceof` checks that use it keep working.
+- Both stay for the whole 9.x line; they can only be removed in a future line.
+
+### Compatibility
+
+- No public method, event, translation key, or migration changed, and published configuration files keep working. Behavior changes: the retry budget outside a caller's transaction, and the event timing under `RefreshDatabase`, as described under Changed.
+
 ## 9.1.0 - 2026-12-04
 
 ### Added
