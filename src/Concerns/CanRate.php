@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Concerns;
 
 use Illuminate\Database\Eloquent\Model;
@@ -18,7 +20,7 @@ trait CanRate
      */
     public static function bootCanRate(): void
     {
-        static::deleted(function (Model $model) {
+        static::deleted(function (Model $model): void {
             RatingManager::cleanUp($model, 'rater');
         });
     }

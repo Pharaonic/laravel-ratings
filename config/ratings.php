@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 return [
 
     /*
@@ -60,5 +62,19 @@ return [
     */
 
     'cleanup_on_delete' => true,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Events
+    |--------------------------------------------------------------------------
+    |
+    | Dispatch RatingCreated, RatingUpdated, and RatingRemoved. Inside a
+    | database transaction they are dispatched once the outermost transaction
+    | commits, and never when it rolls back. Rating::withoutRatingEvents()
+    | turns them off for one callback.
+    |
+    */
+
+    'events' => true,
 
 ];

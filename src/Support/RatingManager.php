@@ -1,16 +1,22 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Pharaonic\Laravel\Ratings\Support;
 
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Expression;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Lang;
 use InvalidArgumentException;
+use PDOException;
 use Pharaonic\Laravel\Ratings\Events\RatingCreated;
 use Pharaonic\Laravel\Ratings\Events\RatingRemoved;
 use Pharaonic\Laravel\Ratings\Events\RatingUpdated;
@@ -23,12 +29,15 @@ use UnexpectedValueException;
 /**
  * The one place that reads and writes ratings, shared by CanRate and HasRatings.
  *
- * Every write runs in a transaction on the rating model's connection. Outside
- * a caller's transaction, Laravel runs it again when the database reports a
- * deadlock or a locked SQLite file, up to ATTEMPTS times; inside one, the
- * error goes to the caller, because the database already rolled the caller's
- * transaction back. Events are dispatched after the write's own transaction,
- * so inside a caller's transaction they come before that transaction commits.
+ * Outside a caller's transaction, every write runs in a transaction of its
+ * own on the rating model's connection, and runs again when the database
+ * reports a deadlock, a locked SQLite file, or a MariaDB snapshot conflict
+ * (error 1020), up to ATTEMPTS times. Inside a caller's transaction the write
+ * joins it without a savepoint of its own, and those errors go to the caller:
+ * the database already rolled the caller's whole transaction back.
+ *
+ * Events are dispatched once the outermost transaction on the connection
+ * commits (now, when none is open), and never when it rolls back.
  *
  * @internal
  */
@@ -78,10 +87,9 @@ final class RatingManager
         }
 
         if (! is_string($class) || ! is_a($class, Rating::class, true)) {
-            throw new UnexpectedValueException(sprintf(
-                'The pharaonic.ratings.model setting must name %s or a subclass of it, not [%s].',
-                Rating::class, is_string($class) ? $class : get_debug_type($class)
-            ));
+            throw new UnexpectedValueException(self::message('invalid_model_setting', [
+                'class' => Rating::class, 'given' => is_string($class) ? $class : get_debug_type($class),
+            ]));
         }
 
         return $class;
@@ -120,9 +128,9 @@ final class RatingManager
         [$status, $rating, $previousValue, $previousComment] = $result;
 
         if ($status === 'created') {
-            Event::dispatch(new RatingCreated($rating, $rater, $rateable));
+            self::dispatch($rating, new RatingCreated($rating, $rater, $rateable));
         } elseif ($status === 'updated' && $previousValue !== null) {
-            Event::dispatch(new RatingUpdated($rating, $rater, $rateable, $previousValue, $previousComment));
+            self::dispatch($rating, new RatingUpdated($rating, $rater, $rateable, $previousValue, $previousComment));
         }
 
         return new RatingResult($status, $rating, $previousValue, RatingScale::toNumber($value));
@@ -141,12 +149,18 @@ final class RatingManager
             return false;
         }
 
-        $deleted = (bool) $rating->getConnection()->transaction(function () use ($rating) {
-            return self::delete($rating);
-        }, self::ATTEMPTS);
+        $connection = $rating->getConnection();
+
+        // One statement: inside a caller's transaction it needs no savepoint, so
+        // a deadlock or snapshot conflict reaches the caller's own handling.
+        $deleted = $connection->transactionLevel() > 0
+            ? self::delete($rating)
+            : (bool) $connection->transaction(function () use ($rating) {
+                return self::delete($rating);
+            }, self::ATTEMPTS);
 
         if ($deleted) {
-            Event::dispatch(new RatingRemoved($rating, $rater, $rateable));
+            self::dispatch($rating, new RatingRemoved($rating, $rater, $rateable));
         }
 
         return $deleted;
@@ -274,7 +288,7 @@ final class RatingManager
      */
     public static function whereAverageAtLeast(Builder $query, Model $rateable, mixed $minimum): void
     {
-        $minimum = RatingScale::normalize($minimum, 'minimum average');
+        $minimum = RatingScale::normalize($minimum, 'minimum_average');
         $relation = self::relation($rateable, 'rateable');
         $ratings = $relation->getRelated()->newQueryWithoutRelationships();
         // A wrapped identifier; Laravel 13 types raw SQL as a literal string.
@@ -328,9 +342,7 @@ final class RatingManager
         }
 
         if (! is_string($comment)) {
-            throw new InvalidArgumentException(sprintf(
-                'The comment must be a string or null, not %s.', get_debug_type($comment)
-            ));
+            throw new InvalidArgumentException(self::message('comment_type', ['type' => get_debug_type($comment)]));
         }
 
         if (trim($comment) === '') {
@@ -338,13 +350,13 @@ final class RatingManager
         }
 
         if (preg_match('//u', $comment) !== 1) {
-            throw new InvalidArgumentException('The comment must be valid UTF-8.');
+            throw new InvalidArgumentException(self::message('comment_utf8'));
         }
 
         if (strlen($comment) > self::COMMENT_BYTES) {
-            throw new InvalidArgumentException(sprintf(
-                'The comment is %d bytes long; a comment may have up to %d bytes.', strlen($comment), self::COMMENT_BYTES
-            ));
+            throw new InvalidArgumentException(self::message('comment_too_long', [
+                'length' => (string) strlen($comment), 'max' => (string) self::COMMENT_BYTES,
+            ]));
         }
 
         return $comment;
@@ -368,7 +380,7 @@ final class RatingManager
         $key = self::keyToString($rating->getAttribute('rateable_id'));
 
         if (! is_string($type) || $type === '' || $key === null) {
-            throw new UnexpectedValueException('The rating has no rateable_type and rateable_id, so its rating scale is unknown.');
+            throw new UnexpectedValueException(self::message('no_rateable'));
         }
 
         if ($rating->relationLoaded('rateable')) {
@@ -390,25 +402,25 @@ final class RatingManager
             }
         }
 
-        throw new UnexpectedValueException(sprintf(
-            'The rateable [%s] [%s] of the rating does not exist, so its rating scale is unknown. '
-            .'Delete the orphaned rating, or point it at an existing model.',
-            $type, $key
-        ));
+        throw new UnexpectedValueException(self::message('orphaned_rateable', ['type' => $type, 'key' => $key]));
     }
 
     /**
-     * Whether the database refused a row because of a unique index.
+     * Whether the database refused a row because of a unique index, read from
+     * the SQLSTATE and the driver's own error, never from the message Laravel
+     * builds, which quotes the statement's bindings.
      */
     public static function isUniqueViolation(QueryException $exception): bool
     {
-        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
-        $sqlState = isset($errorInfo[0]) && is_string($errorInfo[0]) ? $errorInfo[0] : (string) $exception->getCode();
-        $driverCode = $errorInfo[1] ?? null;
+        [$sqlState, $driverCode, $driverMessage] = self::driverError($exception);
 
         // PostgreSQL: unique_violation.
         if ($sqlState === '23505') {
             return true;
+        }
+
+        if ($sqlState !== '23000') {
+            return false;
         }
 
         // MySQL and MariaDB: ER_DUP_ENTRY, ER_DUP_ENTRY_WITH_KEY_NAME.
@@ -417,16 +429,21 @@ final class RatingManager
             return true;
         }
 
-        // SQLite reports every constraint failure as code 19.
-        return str_contains($exception->getMessage(), 'UNIQUE constraint failed');
+        // SQLite: SQLITE_CONSTRAINT (19, or SQLITE_CONSTRAINT_UNIQUE 2067 with
+        // extended codes) covers every constraint, so its own text decides.
+        return in_array($driverCode, [19, 2067], true) && str_starts_with($driverMessage, 'UNIQUE constraint failed: ');
     }
 
     /**
      * Whether the database refused a row because of the pair's own unique
-     * index, {table}_unique_pair, rather than any other index on the table.
+     * index, {table}_unique_pair, rather than any other index on the table,
+     * read from the driver's error text where the database names the index,
+     * never from the values it quotes.
      *
-     * MySQL, MariaDB, PostgreSQL and SQL Server name the index in the message;
-     * SQLite lists its columns instead.
+     * MySQL and MariaDB end the text with the key name; PostgreSQL names the
+     * constraint on its first line, before the DETAIL line that quotes the
+     * values; SQL Server names it before the duplicate value; SQLite lists the
+     * index's columns as the whole text.
      */
     public static function isPairViolation(QueryException $exception, Rating $rating): bool
     {
@@ -434,37 +451,75 @@ final class RatingManager
             return false;
         }
 
-        $message = $exception->getMessage();
+        [$sqlState, $driverCode, $driverMessage] = self::driverError($exception);
         $table = $rating->getTable();
+        $index = preg_quote($table.'_unique_pair', '/');
 
-        if (str_contains($message, $table.'_unique_pair')) {
-            return true;
+        if (in_array($driverCode, [1062, 1586], true)) {
+            return preg_match("/ for key '(?:[^'.]+\\.)?".$index."'\\z/", $driverMessage) === 1;
+        }
+
+        if ($sqlState === '23505') {
+            return preg_match('/\\A(?:ERROR:\\s+)?duplicate key value violates unique constraint "'.$index.'"(?:\\R|\\z)/', $driverMessage) === 1;
+        }
+
+        if (in_array($driverCode, [2601, 2627], true)) {
+            return preg_match("/\\A(?:\\[[^\\]]*\\])*(?:Violation of UNIQUE KEY constraint '".$index."'\\.|Cannot insert duplicate key row in object '[^']*' with unique index '".$index."'\\.)/", $driverMessage) === 1;
         }
 
         $qualified = $rating->getConnection()->getTablePrefix().$table.'.';
+        $columns = implode(', ', array_map(static fn (string $column): string => $qualified.$column, [
+            'rateable_type', 'rateable_id', 'rater_type', 'rater_id',
+        ]));
 
-        return str_contains($message, 'UNIQUE constraint failed: '.$qualified.'rateable_type, '.$qualified.'rateable_id, '
-            .$qualified.'rater_type, '.$qualified.'rater_id');
+        return $driverMessage === 'UNIQUE constraint failed: '.$columns;
     }
 
     /**
-     * Run the write in a transaction, and again in a new one when the write
-     * ended its own transaction after a refused insert (see write()).
+     * Run the write: in the caller's transaction when one is open, otherwise
+     * in a transaction of its own, again in a new one when the write ended
+     * its transaction after a refused insert (see write()), or when MariaDB
+     * refused a locking read with a snapshot conflict.
+     *
+     * Outside a caller's transaction, the pair is first looked up without a
+     * transaction. When it exists, the write's first read is then the locking
+     * one, so the transaction takes no snapshot before it locks the row: with
+     * innodb_snapshot_isolation (on by default from MariaDB 11.6), a locking
+     * read of a row changed since the transaction's snapshot fails with error
+     * 1020 and rolls the whole transaction back.
      *
      * @param  array{rater_type: string, rater_id: string, rateable_type: string, rateable_id: string}  $pair
      * @return array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}
      *
      * @throws RuntimeException when the pair's row keeps vanishing
+     * @throws QueryException when the database keeps refusing the write, or inside a caller's transaction
      */
     private static function writeInTransactions(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment): array
     {
         $connection = self::newModel()->getConnection();
 
+        if ($connection->transactionLevel() > 0) {
+            $result = self::write($pair, $rateable, $value, $commentGiven, $comment, false, false);
+
+            // A write that does not own its transaction never gives up the pair.
+            return $result ?? throw self::vanished();
+        }
+
         for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
-            /** @var array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null $result */
-            $result = $connection->transaction(function () use ($pair, $rateable, $value, $commentGiven, $comment) {
-                return self::write($pair, $rateable, $value, $commentGiven, $comment);
-            }, self::ATTEMPTS);
+            $exists = self::find($pair) !== null;
+
+            try {
+                /** @var array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null $result */
+                $result = $connection->transaction(function () use ($pair, $rateable, $value, $commentGiven, $comment, $exists) {
+                    return self::write($pair, $rateable, $value, $commentGiven, $comment, true, $exists);
+                }, self::ATTEMPTS);
+            } catch (QueryException $exception) {
+                if ($attempt === self::ATTEMPTS || ! self::isSnapshotConflict($exception)) {
+                    throw $exception;
+                }
+
+                continue;
+            }
 
             if ($result !== null) {
                 return $result;
@@ -475,11 +530,46 @@ final class RatingManager
     }
 
     /**
+     * Whether MariaDB refused a read or write because the row changed since
+     * the transaction's snapshot (ER_CHECKREAD, error 1020, raised when
+     * innodb_snapshot_isolation is on). MariaDB rolls the whole transaction back.
+     */
+    public static function isSnapshotConflict(QueryException $exception): bool
+    {
+        [, $driverCode] = self::driverError($exception);
+
+        return $driverCode === 1020 || $driverCode === '1020';
+    }
+
+    /**
+     * The SQLSTATE, the driver's error code and the driver's own error text,
+     * without the statement and bindings Laravel appends to the message.
+     *
+     * @return array{0: string, 1: int|string|null, 2: string}
+     */
+    private static function driverError(QueryException $exception): array
+    {
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : [];
+        $sqlState = isset($errorInfo[0]) && is_string($errorInfo[0]) ? $errorInfo[0] : (string) $exception->getCode();
+        $driverCode = isset($errorInfo[1]) && (is_int($errorInfo[1]) || is_string($errorInfo[1])) ? $errorInfo[1] : null;
+
+        if (isset($errorInfo[2]) && is_string($errorInfo[2])) {
+            return [$sqlState, $driverCode, $errorInfo[2]];
+        }
+
+        // No errorInfo: the driver's message, without PDO's "SQLSTATE[...]: ...: code " prefix.
+        $previous = $exception->getPrevious();
+        $message = $previous instanceof PDOException ? $previous->getMessage() : '';
+
+        return [$sqlState, $driverCode, (string) preg_replace('/\\ASQLSTATE\\[\\w+\\]: [^:]*: (?:\\d+ )?/', '', $message)];
+    }
+
+    /**
      * Create, update, or keep the pair's rating, inside the write's transaction.
      *
-     * When the pair's unique index refuses the insert and this is the
-     * outermost transaction, returns null, and rate() runs the write again in
-     * a new transaction. On MySQL and MariaDB, the refused insert leaves a
+     * When the pair's unique index refuses the insert and the write owns its
+     * transaction, returns null, and rate() runs the write again in a new
+     * transaction. On MySQL and MariaDB, the refused insert leaves a
      * shared lock on the row that won; several refused calls that each then
      * ask for the exclusive lock deadlock one another. Ending the transaction
      * lets go of the shared lock, and the next one locks the row exclusively
@@ -490,14 +580,16 @@ final class RatingManager
      * @return array{0: 'created'|'updated'|'unchanged', 1: Rating, 2: int|float|null, 3: string|null}|null
      *                                                                                                       the status, the rating, and its value and comment before the write
      */
-    private static function write(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment): ?array
+    private static function write(array $pair, Model $rateable, string $value, bool $commentGiven, ?string $comment, bool $owned, bool $exists): ?array
     {
         self::lockSqlite();
 
         for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
             // The first read may come from the transaction's snapshot. After a
-            // miss, a locking read returns the row as it is committed now.
-            $locked = $attempt > 1;
+            // miss, a locking read returns the row as it is committed now. When
+            // the pair existed before the write's own transaction began, the
+            // first read is the locking one, so no snapshot comes before it.
+            $locked = $attempt > 1 || ($owned && $exists);
             $rating = self::find($pair, $locked);
 
             if ($rating === null) {
@@ -507,7 +599,7 @@ final class RatingManager
                     return ['created', $rating, null, null];
                 }
 
-                if (self::newModel()->getConnection()->transactionLevel() === 1) {
+                if ($owned) {
                     return null;
                 }
 
@@ -555,11 +647,28 @@ final class RatingManager
         throw self::vanished();
     }
 
+    /**
+     * Dispatch the event after the outermost transaction on the rating's
+     * connection commits, or now when none is open. A rollback drops it.
+     * Whether it is dispatched at all is decided now, when the change is made.
+     */
+    private static function dispatch(Rating $rating, object $event): void
+    {
+        if (! EventSwitch::enabled()) {
+            return;
+        }
+
+        $transactions = Container::getInstance()->make(Transactions::class);
+        assert($transactions instanceof Transactions);
+
+        $transactions->afterCommit($rating->getConnection(), static function () use ($event): void {
+            Event::dispatch($event);
+        });
+    }
+
     private static function vanished(): RuntimeException
     {
-        return new RuntimeException(sprintf(
-            'The rating was deleted while it was being written, %d times in a row. Try again.', self::ATTEMPTS
-        ));
+        return new RuntimeException(self::message('vanished', ['attempts' => (string) self::ATTEMPTS]));
     }
 
     /**
@@ -697,9 +806,7 @@ final class RatingManager
 
     private static function cancelled(string $action): RuntimeException
     {
-        return new RuntimeException(sprintf(
-            'A model event cancelled saving the rating, so it was not %s.', $action
-        ));
+        return new RuntimeException(self::message('cancelled_'.$action));
     }
 
     /**
@@ -730,34 +837,33 @@ final class RatingManager
     private static function endpoint(Model $model, string $side): array
     {
         if (! $model->exists) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] is not saved: save it before it rates or is rated.', $side, get_class($model)
-            ));
+            throw new InvalidArgumentException(self::message('unsaved', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+            ]));
         }
 
         $key = self::key($model);
 
         if ($key === null) {
-            throw new InvalidArgumentException(sprintf(
-                'The %s [%s] has no usable primary key.', $side, get_class($model)
-            ));
+            throw new InvalidArgumentException(self::message('no_key', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+            ]));
         }
 
         if (mb_strlen($key) > self::KEY_LENGTH) {
-            throw new InvalidArgumentException(sprintf(
-                'The key of the %s [%s] is %d characters long; the ratings table stores keys of up to %d characters.',
-                $side, get_class($model), mb_strlen($key), self::KEY_LENGTH
-            ));
+            throw new InvalidArgumentException(self::message('key_too_long', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+                'length' => (string) mb_strlen($key), 'max' => (string) self::KEY_LENGTH,
+            ]));
         }
 
         $type = $model->getMorphClass();
 
         if (mb_strlen($type) > self::TYPE_LENGTH) {
-            throw new InvalidArgumentException(sprintf(
-                'The morph type of the %s [%s] is %d characters long; the ratings table stores types of up to %d characters. '
-                .'Register a shorter alias with Relation::morphMap().',
-                $side, get_class($model), mb_strlen($type), self::TYPE_LENGTH
-            ));
+            throw new InvalidArgumentException(self::message('type_too_long', [
+                'side' => self::message('sides.'.$side), 'model' => get_class($model),
+                'length' => (string) mb_strlen($type), 'max' => (string) self::TYPE_LENGTH,
+            ]));
         }
 
         return [$type, $key];
@@ -791,5 +897,36 @@ final class RatingManager
         $key = (string) $key;
 
         return $key === '' ? null : $key;
+    }
+
+    /**
+     * A package message in the application's current locale, from the
+     * ratings::messages translations. Without a translator (the classes used
+     * outside a Laravel application), the English message.
+     *
+     * @param  array<string, string>  $replace
+     */
+    public static function message(string $key, array $replace = []): string
+    {
+        if (Container::getInstance()->bound('translator')) {
+            $message = Lang::get('ratings::messages.'.$key, $replace);
+
+            return is_string($message) ? $message : $key;
+        }
+
+        $messages = require __DIR__.'/../../resources/lang/en/messages.php';
+        $message = is_array($messages) ? Arr::get($messages, $key) : null;
+
+        if (! is_string($message)) {
+            return $key;
+        }
+
+        uksort($replace, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach ($replace as $name => $value) {
+            $message = str_replace(':'.$name, $value, $message);
+        }
+
+        return $message;
     }
 }
