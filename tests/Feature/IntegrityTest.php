@@ -306,7 +306,7 @@ test('a deadlock that keeps happening is thrown', function () {
         $user->rate($product, 4);
         $this->fail('The deadlock was swallowed.');
     } catch (PDOException $exception) {
-        // Laravel 8.x+ rethrows it as DeadlockException.
+        // Laravel 9.x+ rethrows it as DeadlockException.
         $this->assertStringContainsString('Deadlock found', $exception->getMessage());
     }
 
